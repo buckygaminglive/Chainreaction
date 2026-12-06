@@ -1,0 +1,12 @@
+{
+  "engine": "Higgsfield seed_audio (Seed Audio 1.0)",
+  "voice": { "name": "Sterling", "voice_type": "preset", "voice_id": "dc382508-c8bd-443c-8cb2-46e57b8d2e6f" },
+  "settings": { "format": "wav", "sample_rate": 48000, "speech_rate": 20, "tempo": 1.04 },
+  "gaps": { "l03": 0.30 },
+  "tones": { "money": "gold", "printed": "red", "logged": "green" },
+  "lines": [
+    { "id": "l01", "text": "The hook: a concrete, true, surprising claim.", "chip": "THE PROBLEM", "chipN": "!", "job": "<job id from generate_audio_batch>", "url": "<result_url from jobs_wait>" },
+    { "id": "l02", "text": "One line per idea, four to twelve words.", "chip": "THE FIX", "chipN": "01", "job": "", "url": "" },
+    { "id": "l03", "text": "Brand name. The tagline in five words.", "job": "", "url": "" }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "engine": "Higgsfield text2speech_v2 (ElevenLabs), narrator Julian 95429266-c0ac-4137-a209-63b8812b0f23, take A; crew lines reuse the main trailer's takes, Zorp's new line uses voice 0178ef57-ada4-43d9-992b-8d9221045bb4",
+  "lines": [
+    { "id": "powers", "text": "Chaos just got powers" },
+    { "id": "chain5", "text": "Set off a chain of five" },
+    { "id": "earn", "text": "and earn a power" },
+    { "id": "hold2", "text": "Hold two at once" },
+    { "id": "costs", "text": "But every power costs your turn" },
+    { "id": "moment", "text": "So pick your moment" },
+    { "id": "play", "text": "Play with friends the computer or online" },
+    { "id": "chaosmode", "text": "Chaos mode" }
+  ]
+}

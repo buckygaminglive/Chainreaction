@@ -401,12 +401,6 @@ export class Sfx {
     this.tone(base * 2, 0.06, 'triangle', 0.05, 0.01);
   }
 
-  /** Rising whir during the pre-blast spin-up — plays *before* explode(). */
-  chargeUp(depth = 0) {
-    const lift = 1 + Math.min(depth, 10) * 0.07;
-    this.curveTone([240 * lift, 480 * lift, 720 * lift], 0.12, 'sawtooth', 0.045);
-  }
-
   /** One wave of a cascade detonating. The pitch climbs a pentatonic scale
    *  with chain depth, so a long chain plays a little rising melody instead
    *  of the same thud on repeat — the single biggest thing that makes a big
@@ -423,6 +417,52 @@ export class Sfx {
     this.curveTone([150, 55], 0.22, 'sine', 0.3 * strength * width);
     // Crack: filtered noise, brighter deeper into the chain.
     this.noiseBurst(0.16, 0.16 * strength * width, 0, 1200 + step * 160);
+  }
+
+  /** The board overloading before the victory film: a whine and a hiss that
+   *  climb for `seconds` and cut off into the white-out. */
+  overload(seconds = 1.6) {
+    if (this._muted || this.suspended) return;
+    const ctx = this.ensure();
+    const t0 = ctx.currentTime;
+    const t1 = t0 + seconds;
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, t0);
+    out.gain.exponentialRampToValueAtTime(1, t1 - 0.05);
+    out.gain.linearRampToValueAtTime(0.0001, t1 + 0.12);
+    out.connect(this.fxBus!);
+    for (const [type, f0, f1, g, det] of [
+      ['sawtooth', 70, 620, 0.07, -9],
+      ['sawtooth', 70, 620, 0.07, 9],
+      ['sine', 140, 1240, 0.12, 0],
+    ] as [OscillatorType, number, number, number, number][]) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.detune.setValueAtTime(det, t0);
+      osc.frequency.setValueAtTime(f0, t0);
+      osc.frequency.exponentialRampToValueAtTime(f1, t1);
+      gain.gain.setValueAtTime(g, t0);
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(t0);
+      osc.stop(t1 + 0.15);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer(ctx);
+    src.loop = true;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.Q.value = 0.8;
+    hp.frequency.setValueAtTime(400, t0);
+    hp.frequency.exponentialRampToValueAtTime(6000, t1);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.14, t0);
+    src.connect(hp);
+    hp.connect(ng);
+    ng.connect(out);
+    src.start(t0);
+    src.stop(t1 + 0.15);
   }
 
   /** A cell changing hands — a quick upward zip. */
@@ -474,9 +514,147 @@ export class Sfx {
     [392, 349.2, 311.1, 261.6].forEach((f, i) => this.voice(f, 0.4, 'triangle', 0.14, { delay: i * 0.13 }));
   }
 
+  /** A big chain just earned a power: a rising sparkle. */
+  powerEarned() {
+    [784, 988, 1175, 1568].forEach((f, i) => this.voice(f, 0.28, 'triangle', 0.09, { delay: i * 0.055 }));
+    this.voice(2349, 0.5, 'sine', 0.04, { delay: 0.22 });
+    this.noiseBurst(0.25, 0.03, 0.05, 6000, 'highpass');
+  }
+
+  /** Tapped a power card: a soft arming click. */
+  powerArm() {
+    this.curveTone([440, 880], 0.08, 'triangle', 0.08);
+  }
+
+  /** Each power has its own voice the moment it is used. */
+  powerUse(power: string) {
+    switch (power) {
+      case 'bomb':
+        this.curveTone([900, 120], 0.35, 'sawtooth', 0.06);
+        this.noiseBurst(0.3, 0.08, 0.25, 700);
+        break;
+      case 'surge':
+        this.curveTone([220, 880, 1320], 0.4, 'square', 0.04);
+        this.voice([660, 990], 0.35, 'triangle', 0.08, { delay: 0.12 });
+        break;
+      case 'steal':
+        this.curveTone([300, 1200, 600], 0.32, 'triangle', 0.09);
+        this.tone(1500, 0.08, 'sine', 0.05, 0.2);
+        break;
+      case 'blackhole':
+        this.curveTone([140, 40], 1.0, 'sawtooth', 0.08);
+        this.curveTone([900, 60], 0.9, 'sine', 0.1);
+        this.noiseBurst(0.9, 0.06, 0, 400);
+        break;
+      case 'freeze':
+        [2093, 2637, 3136, 2349].forEach((f, i) => this.tone(f, 0.16, 'sine', 0.05, i * 0.04));
+        this.noiseBurst(0.35, 0.04, 0, 5000, 'highpass');
+        break;
+      case 'shield':
+        this.voice([523, 784, 1047], 0.6, 'triangle', 0.08);
+        this.curveTone([200, 400], 0.3, 'sine', 0.12);
+        break;
+      case 'timewarp':
+        this.curveTone([1200, 300, 1200], 0.7, 'sine', 0.1);
+        this.curveTone([600, 150, 600], 0.7, 'triangle', 0.06);
+        break;
+    }
+  }
+
+  /** A turn passed over by a Time Warp. */
+  turnSkipped() {
+    this.curveTone([700, 350], 0.18, 'square', 0.04);
+  }
+
   buttonTap() {
     this.curveTone([520, 760], 0.05, 'sine', 0.1);
   }
+
+  // ---------- Recorded effects ----------
+  /** The match intro's sounds are recordings (public/audio/intro), not
+   *  synthesis. Decoded once each and kept: there are only six. */
+  private fxClips = new Map<string, Promise<AudioBuffer | null>>();
+
+  private fxClip(ctx: AudioContext, url: string): Promise<AudioBuffer | null> {
+    let clip = this.fxClips.get(url);
+    if (!clip) {
+      clip = fetch(url)
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+        .then((data) => ctx.decodeAudioData(data))
+        .catch(() => null);
+      this.fxClips.set(url, clip);
+    }
+    return clip;
+  }
+
+  /** Starts fetching and decoding, so the first play is not late. */
+  preloadClips(urls: string[]) {
+    const ctx = this.ensure();
+    for (const url of urls) void this.fxClip(ctx, url);
+  }
+
+  /**
+   * Plays a recorded effect on the effects bus. Resolves with a handle to fade
+   * or stop it, or null when nothing will be heard (muted, backgrounded, audio
+   * locked, clip missing). `rateTo` glides the playback rate over `rateTime`
+   * seconds — a falling whistle is one steady tone with its pitch pulled down.
+   */
+  async playClip(
+    url: string,
+    opts: { gain?: number; loop?: boolean; fadeIn?: number; rate?: number; rateTo?: number; rateTime?: number } = {}
+  ): Promise<ClipHandle | null> {
+    if (this._muted || this.suspended) return null;
+    const ctx = this.ensure();
+    const buf = await this.fxClip(ctx, url);
+    if (!buf || this._muted || this.suspended || ctx.state !== 'running' || !this.fxBus) return null;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = opts.loop === true;
+    const t0 = ctx.currentTime;
+    src.playbackRate.setValueAtTime(opts.rate ?? 1, t0);
+    if (opts.rateTo !== undefined) src.playbackRate.linearRampToValueAtTime(opts.rateTo, t0 + (opts.rateTime ?? buf.duration));
+    const gain = ctx.createGain();
+    const level = opts.gain ?? 1;
+    if (opts.fadeIn) {
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(level, t0 + opts.fadeIn);
+    } else {
+      gain.gain.setValueAtTime(level, t0);
+    }
+    src.connect(gain);
+    gain.connect(this.fxBus);
+    src.start(t0);
+    let stopped = false;
+    return {
+      setGain(value: number, seconds = 0.1) {
+        if (stopped) return;
+        const t = ctx.currentTime;
+        gain.gain.cancelScheduledValues(t);
+        gain.gain.setValueAtTime(gain.gain.value, t);
+        gain.gain.linearRampToValueAtTime(Math.max(0.0001, value), t + Math.max(0.01, seconds));
+      },
+      stop(fade = 0.08) {
+        if (stopped) return;
+        stopped = true;
+        const t = ctx.currentTime;
+        gain.gain.cancelScheduledValues(t);
+        gain.gain.setValueAtTime(gain.gain.value, t);
+        gain.gain.linearRampToValueAtTime(0.0001, t + Math.max(0.01, fade));
+        try {
+          src.stop(t + Math.max(0.01, fade) + 0.02);
+        } catch {
+          /* already ended */
+        }
+      },
+    };
+  }
+}
+
+export interface ClipHandle {
+  /** Ramps the clip's level, over `seconds`. */
+  setGain(value: number, seconds?: number): void;
+  /** Fades out over `fade` seconds, then stops. Safe to call twice. */
+  stop(fade?: number): void;
 }
 
 /** C major pentatonic from C4 up three octaves — every step sounds good next

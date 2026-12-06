@@ -82,6 +82,26 @@ test('chain depth counts waves, not individual explosions', () => {
   assert.ok(res.chain >= 2, `expected a multi-wave chain, got ${res.chain}`);
 });
 
+test('a won board carries on reacting, burns out, and leaves the result alone', () => {
+  const players = [0, 1].map((id) => ({ id, name: `P${id}`, color: 1, colorLight: 1, isAlive: true }));
+  for (const fill of [2, 3, 4, 6]) {
+    const g = new GameEngine({ rows: 9, cols: 5, players: players.map((p) => ({ ...p })) });
+    for (const c of g.grid.flat()) {
+      c.owner = 0;
+      c.orbs = fill;
+    }
+    const before = JSON.stringify(g.getSnapshot());
+    const copy = new GameEngine({ rows: 9, cols: 5, players: players.map((p) => ({ ...p })) });
+    copy.loadSnapshot(JSON.parse(before));
+    const events = copy.continueReaction(0, 5, 8);
+    assert.equal(JSON.stringify(g.getSnapshot()), before, 'the real game is untouched');
+    assert.ok(events.length > 0);
+    assert.ok(events.every((e) => e.type === 'explode' && e.player === 0 && e.wave >= 5));
+    assert.ok(copy.grid.flat().every((c) => c.orbs < copy.criticalMass(c.row, c.col)), `settles from ${fill}`);
+    assert.ok(copy.grid.flat().every((c) => c.owner === null || c.owner === 0));
+  }
+});
+
 test('a saturated one-colour board terminates instead of cascading forever', () => {
   // On a 2x2 every cell is a corner with critical mass 2, so it holds at most
   // one orb stably. Once one player owns all four, any further ejection pushes

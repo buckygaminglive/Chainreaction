@@ -1,0 +1,6 @@
+FISSILE 3.0 is here!
+• New match intro: watch the bomb drop from a bomber, fall through the clouds and dive into the reactor
+• New winning cinematic: break out of the bomb and see the city go dark under a giant mushroom cloud
+• Online search now plays the falling bomb while you wait
+• Turn both off with the new Match intro setting
+• Smoother tab bar and fixes for quick match

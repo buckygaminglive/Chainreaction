@@ -1,0 +1,7 @@
+Fixes from your feedback:
+• The turn timer no longer freezes on screen in online matches
+• In a Tournament, a player removed for missing turns stays out until the next Tournament
+
+Also in this update:
+• Your winning chain reaction keeps going after you take the last orb
+• The winner is shown the moment the last orb falls

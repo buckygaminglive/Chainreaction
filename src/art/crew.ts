@@ -201,7 +201,10 @@ const PARTS: Record<string, Parts> = {
 
 let instance = 0;
 
-export function crewSvg(key: string, size = 128): string {
+/** `bare` drops the portrait's round backdrop, ring and floor shadow, leaving
+ *  just the character on transparent — for showing them as a figure rather
+ *  than a profile picture (the victory cinematic). */
+export function crewSvg(key: string, size = 128, bare = false): string {
   const member = CREW.find((c) => c.key === key) ?? (key === NOVA.key ? NOVA : CREW[0]);
   const t = tones(member.hue);
   // Nova sits on the brand's own cyan rather than a tint of her colour, which
@@ -216,10 +219,10 @@ export function crewSvg(key: string, size = 128): string {
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="${size}" height="${size}" role="img" aria-label="${member.name}">`,
     `<defs><clipPath id="${uid}f"><circle cx="64" cy="64" r="64"/></clipPath><clipPath id="${clip}"><circle cx="${CX}" cy="${CY}" r="${R}"/></clipPath></defs>`,
-    `<g clip-path="url(#${uid}f)">`,
-    `<rect width="128" height="128" fill="${t.bg}"/>`,
-    `<circle cx="64" cy="64" r="52" fill="none" stroke="${t.ring}" stroke-width="1.5"/>`,
-    `<ellipse cx="64" cy="112" rx="30" ry="5" fill="#000000" opacity="0.35"/>`,
+    bare ? '<g>' : `<g clip-path="url(#${uid}f)">`,
+    bare ? '' : `<rect width="128" height="128" fill="${t.bg}"/>`,
+    bare ? '' : `<circle cx="64" cy="64" r="52" fill="none" stroke="${t.ring}" stroke-width="1.5"/>`,
+    bare ? '' : `<ellipse cx="64" cy="112" rx="30" ry="5" fill="#000000" opacity="0.35"/>`,
     // The character is drawn at 1.12× about its own centre so it fills the
     // frame; props are allowed to break the inner ring, which gives depth.
     `<g transform="translate(${CX} ${CY}) scale(1.12) translate(${-CX} ${-CY})">`,

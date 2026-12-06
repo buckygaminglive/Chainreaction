@@ -2,6 +2,7 @@
 // to resolve with no bundler in front of it (`node --test` runs it directly),
 // and Node's ESM resolver will not infer the extension the way Vite does.
 import { GameEngine } from './GameEngine.ts';
+import { POWERS, type PowerKey } from './powers.ts';
 
 /** Because the engine is a pure, cheap, deterministic function of (board,
  *  move), the opponent doesn't have to guess: it can actually play every legal
@@ -52,9 +53,12 @@ function exposure(engine: GameEngine, playerId: number): number {
     for (let c = 0; c < engine.cols; c++) {
       const cell = engine.getCell(r, c);
       if (cell.owner !== playerId || cell.orbs <= 0) continue;
+      // A shielded cell cannot be taken; a frozen enemy cell cannot be fired.
+      if (engine.effectAt(r, c, 'shield')) continue;
       for (const n of engine.neighborsOf(r, c)) {
         const other = engine.getCell(n.row, n.col);
         if (other.owner === null || other.owner === playerId) continue;
+        if (engine.effectAt(n.row, n.col, 'freeze')) continue;
         if (other.orbs >= engine.criticalMass(n.row, n.col) - 1) {
           count += cell.orbs;
           break;
@@ -166,4 +170,49 @@ export function chooseMoveDeep(
     }
   }
   return best.move;
+}
+
+/**
+ * Whether the computer should spend a power this turn, and where.
+ *
+ * Every held power is tried on every cell it can go on, on a copy of the
+ * board, and scored like a move. A power costs the turn, so it is only used
+ * when it beats the best ordinary move by a clear margin; a weaker opponent
+ * sometimes simply forgets it has one.
+ */
+export function choosePower(
+  engine: GameEngine,
+  playerId: number,
+  skill = 1,
+  rng: () => number = Math.random
+): { power: PowerKey; row?: number; col?: number } | null {
+  const held = [...new Set(engine.heldBy(playerId))];
+  if (!held.length || engine.currentPlayer().id !== playerId) return null;
+  if (rng() > 0.35 + skill * 0.65) return null;
+
+  let bestMove = -Infinity;
+  for (const move of engine.legalMoves()) {
+    const clone = cloneEngine(engine);
+    clone.applyMove(move.row, move.col);
+    bestMove = Math.max(bestMove, scorePosition(clone, playerId));
+  }
+
+  let best: { power: PowerKey; row?: number; col?: number; score: number } | null = null;
+  for (const power of held) {
+    const spots: ({ row: number; col: number } | null)[] = POWERS[power].target === 'none' ? [null] : engine.powerTargets(power);
+    for (const spot of spots) {
+      const clone = cloneEngine(engine);
+      const r = spot ? clone.usePower(power, spot.row, spot.col) : clone.usePower(power);
+      if (!r.events.length) continue;
+      let score = scorePosition(clone, playerId);
+      // A skipped opponent cannot punish anything this turn.
+      if (power === 'timewarp' && !clone.gameOver) score += exposure(clone, playerId) * 4;
+      if (!best || score > best.score) best = { power, ...(spot ?? {}), score };
+    }
+  }
+  if (!best) return null;
+  const won = best.score >= 10000;
+  if (!won && best.score < bestMove + 6) return null;
+  const { score: _s, ...pick } = best;
+  return pick;
 }

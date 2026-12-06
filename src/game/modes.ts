@@ -18,6 +18,11 @@ export interface GameMode {
   /** Safe to run over the relay. Anything needing a server-side clock or a
    *  local AI stays off until the relay can enforce it — see README. */
   online: boolean;
+  /** Big chains earn powers that can be used in place of a move. */
+  powers?: boolean;
+  /** A fun mode: matchmade from the ranked queue like any other, but never
+   *  rated, so powers (luck as much as skill) never touch anyone's rank. */
+  fun?: boolean;
 }
 
 /** The seven modes from the roadmap. They are not seven separate systems:
@@ -54,13 +59,15 @@ export const GAME_MODES: Record<GameModeKey, GameMode> = {
   chaos: {
     key: 'chaos',
     name: 'Chaos',
-    blurb: 'A new lattice every match — dead sites, catalysts and dampers, scattered symmetrically.',
+    blurb: 'The classic board with powers. A chain of 5 earns one: bombs, freezes, black holes and more.',
     turnSeconds: null,
     teams: false,
     seriesLength: 1,
     solo: false,
     fixedPlayers: null,
     online: true,
+    powers: true,
+    fun: true,
   },
   power: {
     key: 'power',
@@ -87,13 +94,14 @@ export const GAME_MODES: Record<GameModeKey, GameMode> = {
   tournament: {
     key: 'tournament',
     name: 'Tournament',
-    blurb: 'Best of five. The lattice is rebuilt between games; the series score carries.',
+    blurb: 'A series of games. First to three wins takes it; the score carries between games.',
     turnSeconds: null,
     teams: false,
     seriesLength: 5,
     solo: false,
     fixedPlayers: null,
-    online: false,
+    // The relay keeps the series score and starts each game itself.
+    online: true,
   },
   survival: {
     key: 'survival',

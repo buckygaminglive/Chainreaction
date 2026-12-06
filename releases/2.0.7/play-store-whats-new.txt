@@ -1,0 +1,10 @@
+Wins feel better!
+• Your winning chain reaction keeps going after you take the last orb
+• The winner is announced the moment the last orb falls
+• The board then settles and stays still behind the result
+
+Also new since 2.0.5:
+• Pass and play for up to 10 players, with custom boards
+• Online Tournament and private rooms for up to 10
+• Auto, Tall or Wide boards
+• Instant explosions and profile pictures in every match

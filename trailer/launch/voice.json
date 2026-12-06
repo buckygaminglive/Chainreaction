@@ -1,0 +1,49 @@
+{
+  "engine": "Higgsfield text2speech_v2 (ElevenLabs), narrator Julian 95429266-c0ac-4137-a209-63b8812b0f23, one take (build/takes/A.mp3) cut by audio/cut.js; crew lines reuse the main trailer's takes",
+  "lines": [
+    {
+      "id": "drop",
+      "text": "Every match starts with a drop"
+    },
+    {
+      "id": "reactor",
+      "text": "Straight into the reactor"
+    },
+    {
+      "id": "burst",
+      "text": "and it bursts capturing everything it touches"
+    },
+    {
+      "id": "board",
+      "text": "One tap can take the whole board"
+    },
+    {
+      "id": "earn",
+      "text": "Chain five and earn a power"
+    },
+    {
+      "id": "ten",
+      "text": "Up to ten players on one phone"
+    },
+    {
+      "id": "nova",
+      "text": "Or face Nova"
+    },
+    {
+      "id": "online",
+      "text": "Go online and climb the ranks"
+    },
+    {
+      "id": "bang",
+      "text": "you win with a bang"
+    },
+    {
+      "id": "start",
+      "text": "Start the chain reaction"
+    },
+    {
+      "id": "win",
+      "text": "And when you win"
+    }
+  ]
+}

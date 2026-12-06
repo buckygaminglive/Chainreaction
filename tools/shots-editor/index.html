@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FISSILE · Store screenshot editor</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { --bg:#0b0e13; --panel:#121720; --line:#232b38; --text:#dfe7f1; --dim:#8794a6; --acc:#3ad9ff; }
+  * { box-sizing:border-box }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.35 'Segoe UI',system-ui,sans-serif; overflow:hidden }
+  button,select,input,textarea { font:inherit; color:inherit }
+  button { background:#1a212d; border:1px solid var(--line); border-radius:7px; padding:6px 10px; cursor:pointer }
+  button:hover { border-color:#3a4658; background:#1f2836 }
+  button.primary { background:var(--acc); color:#03141a; border-color:transparent; font-weight:600 }
+  button.primary:hover { filter:brightness(1.08) }
+  button:disabled { opacity:.4; cursor:default }
+  #app { display:grid; grid-template-rows:48px 1fr; grid-template-columns:260px 1fr 300px; height:100% }
+  header { grid-column:1/-1; display:flex; align-items:center; gap:8px; padding:0 12px; border-bottom:1px solid var(--line); background:var(--panel) }
+  header h1 { font-size:14px; font-weight:600; margin:0 10px 0 0; letter-spacing:.04em; white-space:nowrap }
+  #tabs { display:flex; gap:4px }
+  #tabs button { padding:5px 9px; min-width:30px }
+  #tabs button.on { border-color:var(--acc); color:var(--acc) }
+  .sp { flex:1 }
+  aside { background:var(--panel); overflow:auto; padding:10px }
+  aside.left { border-right:1px solid var(--line) }
+  aside.right { border-left:1px solid var(--line) }
+  h2 { font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:var(--dim); margin:14px 0 8px; font-weight:600 }
+  h2:first-child { margin-top:2px }
+  #stageWrap { position:relative; overflow:hidden; display:grid; place-items:center; background:
+    repeating-conic-gradient(#0e1218 0 25%, #0b0e13 0 50%) 0 0/24px 24px }
+  #stage { box-shadow:0 10px 50px #000a; touch-action:none; cursor:default }
+  #zoomInfo { position:absolute; left:10px; bottom:8px; color:var(--dim); font-size:11px; pointer-events:none }
+  #busy { position:absolute; inset:0; display:none; place-items:center; background:#000a; font-size:15px; z-index:5 }
+  #busy.on { display:grid }
+  /* layers */
+  #layers { display:flex; flex-direction:column; gap:3px }
+  .lrow { display:flex; align-items:center; gap:6px; padding:5px 6px; border-radius:7px; border:1px solid transparent; cursor:pointer; user-select:none }
+  .lrow:hover { background:#18202b }
+  .lrow.sel { border-color:var(--acc); background:#132530 }
+  .lrow.dragover { border-top:2px solid var(--acc) }
+  .lrow .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .lrow .ty { color:var(--dim); font-size:10px; text-transform:uppercase }
+  .lrow .ic { width:22px; height:22px; padding:0; display:grid; place-items:center; border-radius:5px; background:transparent; border:none; color:var(--dim) }
+  .lrow .ic:hover { color:var(--text); background:#243041 }
+  .lrow.hid .nm { opacity:.4; text-decoration:line-through }
+  .lrow .thumb { width:22px; height:22px; object-fit:contain; border-radius:4px; background:#0b0e13 }
+  .row { display:flex; gap:6px; flex-wrap:wrap }
+  .row button { flex:1 }
+  /* add palette */
+  .pal { display:grid; grid-template-columns:repeat(6,1fr); gap:4px }
+  .pal button { padding:3px; aspect-ratio:1; display:grid; place-items:center }
+  .pal img { width:100%; height:100%; object-fit:contain }
+  /* props */
+  .f { display:grid; grid-template-columns:92px 1fr; align-items:center; gap:6px; margin:5px 0 }
+  .f label { color:var(--dim); font-size:12px }
+  .f .ctl { display:flex; gap:6px; align-items:center; min-width:0 }
+  .f input[type=range] { flex:1; min-width:0; accent-color:var(--acc) }
+  .f input[type=number] { width:64px; background:#0b0e13; border:1px solid var(--line); border-radius:6px; padding:3px 5px }
+  .f input[type=text], .f select, .f textarea { width:100%; background:#0b0e13; border:1px solid var(--line); border-radius:6px; padding:4px 6px }
+  .f textarea { min-height:64px; resize:vertical }
+  .f input[type=color] { width:38px; height:26px; padding:0; border:1px solid var(--line); border-radius:6px; background:none }
+  .hint { color:var(--dim); font-size:11px; margin:2px 0 8px }
+  .sep { height:1px; background:var(--line); margin:10px 0 }
+  kbd { background:#1a212d; border:1px solid var(--line); border-radius:4px; padding:0 4px; font-size:11px }
+  #toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); background:#1b2431; border:1px solid var(--line); padding:9px 14px; border-radius:9px; opacity:0; transition:opacity .2s; pointer-events:none; z-index:9 }
+  #toast.on { opacity:1 }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>FISSILE · Screenshot editor</h1>
+    <div id="tabs"></div>
+    <div class="sp"></div>
+    <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+    <button id="redo" title="Redo (Ctrl+Y)">Redo</button>
+    <button id="reset" title="Put this panel back to the original layout">Reset panel</button>
+    <button id="saveJson" title="Download every panel as a JSON file">Save JSON</button>
+    <button id="loadJson" title="Load a saved JSON file">Load JSON</button>
+    <input id="jsonFile" type="file" accept=".json,application/json" hidden>
+    <button id="exportOne" class="primary" title="1440×2560 PNG of this panel">Export PNG</button>
+    <button id="exportAll" class="primary" title="All 8 panels as 1440×2560 PNGs">Export all</button>
+  </header>
+
+  <aside class="left">
+    <h2>Layers <span style="text-transform:none;letter-spacing:0">(top = front)</span></h2>
+    <div id="layers"></div>
+    <div class="row" style="margin-top:8px">
+      <button id="lUp" title="Bring forward ( ] )">▲</button>
+      <button id="lDown" title="Send backward ( [ )">▼</button>
+      <button id="lDup" title="Duplicate (Ctrl+D)">Duplicate</button>
+      <button id="lDel" title="Delete (Del)">Delete</button>
+    </div>
+
+    <h2>Add crew</h2>
+    <div class="pal" id="palCrew"></div>
+    <div class="hint">Click a character to add it. Shift-click adds the version with its badge.</div>
+    <h2>Add rank emblem</h2>
+    <div class="pal" id="palRank"></div>
+    <h2>Add power chip</h2>
+    <div class="pal" id="palPow"></div>
+    <h2>Add other</h2>
+    <div class="row">
+      <button id="addText">Text</button>
+      <button id="addBubble">Speech bubble</button>
+      <button id="addPhone">3D phone</button>
+      <button id="addLogo">Logo</button>
+    </div>
+
+    <h2>Shortcuts</h2>
+    <div class="hint">
+      Drag to move · corner handle to scale · round handle to rotate (<kbd>Shift</kbd> snaps 15°)<br>
+      <kbd>←↑→↓</kbd> nudge (<kbd>Shift</kbd> ×10) · <kbd>Del</kbd> delete · <kbd>Ctrl+D</kbd> duplicate<br>
+      <kbd>[</kbd> <kbd>]</kbd> backward / forward · <kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Y</kbd> · <kbd>Esc</kbd> deselect<br>
+      Hold <kbd>Alt</kbd> while dragging to turn off centre snapping. Mouse wheel over a layer scales it.
+    </div>
+  </aside>
+
+  <main id="stageWrap">
+    <canvas id="stage" width="1080" height="1920"></canvas>
+    <div id="zoomInfo"></div>
+    <div id="busy">Rendering…</div>
+  </main>
+
+  <aside class="right">
+    <div id="props"></div>
+  </aside>
+</div>
+<div id="toast"></div>
+<script type="module" src="./editor.js"></script>
+</body>
+</html>

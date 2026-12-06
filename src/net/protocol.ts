@@ -1,12 +1,16 @@
 // Message protocol shared between the client and the Cloudflare Worker relay.
 import type { EngineSnapshot, PlayerConfig } from '../game/types';
 import type { GameModeKey } from '../game/modes';
+import type { PowerKey } from '../game/powers';
 
 export interface NetPlayer {
   id: number;
   name: string;
   connected: boolean;
   colorIndex: number;
+  /** Avatar key of the account in this seat, if it sent one. Optional so an
+   *  older relay (which never sets it) still type-checks on the client. */
+  avatar?: string;
 }
 
 export type BoardSizeKey = 'small' | 'medium' | 'large';
@@ -93,9 +97,54 @@ export interface PublicRoom {
   boardSize: BoardSizeKey;
   /** True when the lattice is turned on its side — see `landscape` below. */
   landscape?: boolean;
+  /** Set when the host chose their own board size. */
+  custom?: { rows: number; cols: number } | null;
   players: number;
   maxPlayers: number;
 }
+
+/** Most people a room can hold, and the most an app from before 2.0.6 can:
+ *  those have fewer player colours and no tray. */
+export const ROOM_MAX_PLAYERS = 10;
+export const LEGACY_MAX_PLAYERS = 6;
+/** Seconds per turn a host can choose. Modes with their own clock keep it. */
+export const ROOM_TURN_SECONDS = [10, 20, 30, 60];
+/** Wins that take an online Tournament, as the host can choose. */
+export const ROOM_SERIES_WINS = [2, 3, 4];
+
+/** Where an online Tournament stands. */
+export interface SeriesState {
+  /** Games won, per seat, for everyone in the Tournament. */
+  score: [number, number][];
+  /** The game being played, or just finished. */
+  game: number;
+  winsNeeded: number;
+  /** Set once somebody has won it. */
+  champion: number | null;
+  /** Time until the next game starts by itself, between games. */
+  nextInMs: number | null;
+}
+
+/** Sent when connecting, so the relay knows what this app can display.
+ *  3: understands powers. A room plays with powers only when every seat is 3+.
+ *  4: says `ready` once its search bomb is falling, so a matchmade game starts
+ *     with every player at the same point of the drop. */
+export const CLIENT_VERSION = 4;
+
+/** What the host has set the room up as. Sent to everyone in it. */
+export interface LobbySettings {
+  mode: GameModeKey;
+  boardSize: BoardSizeKey;
+  /** The host's own board size, used instead of `boardSize` when set. */
+  custom: { rows: number; cols: number } | null;
+  maxPlayers: number;
+  turnSeconds: number;
+  /** Tournament only. */
+  winsNeeded: number;
+}
+
+/** Why the relay would not let a connection into a room. */
+export type JoinRefusal = 'no-room' | 'full' | 'in-progress' | 'update';
 
 export type ClientMsg =
   // `mode` is optional on the wire only so a relay running ahead of the
@@ -113,6 +162,8 @@ export type ClientMsg =
       landscape?: boolean;
     }
   | { type: 'move'; row: number; col: number }
+  /** Uses a held power in place of a move. No cell for a power that takes none. */
+  | { type: 'power'; power: PowerKey; row?: number; col?: number }
   | { type: 'pickColor'; colorIndex: number }
   /** Legacy immediate restart. Current clients send `rematchVote`; the relay
    *  treats this as a vote so an older build still works in a mixed room. */
@@ -129,6 +180,10 @@ export type ClientMsg =
   | { type: 'say'; text: string }
   /** Flags another seat's typed message for review. */
   | { type: 'report'; target: number; text: string }
+  /** Matchmade rooms: this player's search bomb has been let go and is
+   *  falling. The relay starts the match once every seat has said so, so
+   *  nobody's drop is cut short by a match that began before it played. */
+  | { type: 'ready' }
   /** Host-only lobby settings. The relay needs these before the game starts,
    *  not just at kick-off, or a public listing advertises whatever the room
    *  defaulted to rather than what the host actually picked. */
@@ -138,6 +193,10 @@ export type ClientMsg =
       mode?: GameModeKey;
       boardSize?: BoardSizeKey;
       landscape?: boolean;
+      custom?: { rows: number; cols: number } | null;
+      maxPlayers?: number;
+      turnSeconds?: number;
+      winsNeeded?: number;
     }
   /** Attaches a verified account to this seat.
    *
@@ -146,7 +205,7 @@ export type ClientMsg =
    *  browser history and in any error report that captures the request, and
    *  this credential is permanent — losing it means losing the account. The
    *  message body is inside the TLS session and is never logged by default. */
-  | { type: 'auth'; id: string; secret: string }
+  | { type: 'auth'; id: string; secret: string; avatar?: string }
   /** Leaving a match in progress on purpose. The relay takes the seat out of
    *  the game straight away (and, in ranked, records it as a leave) instead
    *  of waiting out the turn clock on someone who is not coming back. */
@@ -164,7 +223,7 @@ export type ServerMsg =
        *  seat and their board would be gone. Never broadcast to the room. */
       token: string;
     }
-  | { type: 'players'; players: NetPlayer[]; hostId: number; isPublic?: boolean }
+  | { type: 'players'; players: NetPlayer[]; hostId: number; isPublic?: boolean; settings?: LobbySettings }
   | {
       /** Sent to a player who reconnected into a match already in progress.
        *  Carries the whole authoritative board rather than a move log — the
@@ -191,8 +250,11 @@ export type ServerMsg =
        *  receiving it cell by cell — same generator, same seed, same board,
        *  and the message stays small. */
       seed?: number;
+      /** Big chains earn powers this match. Only when every seat can show them. */
+      powers?: boolean;
     }
   | { type: 'move'; row: number; col: number }
+  | { type: 'power'; player: number; power: PowerKey; row?: number; col?: number }
   | {
       /** The turn clock for a timed mode, enforced by the relay rather than by
        *  each client's own idea of when a turn expired. Carries time
@@ -226,5 +288,6 @@ export type ServerMsg =
   /** Running head-to-head across rematches in this room. Lives only as long as
    *  the room does — persistent records are a separate, account-backed thing. */
   | { type: 'roomScore'; score: [number, number][] }
-  | { type: 'error'; message: string }
+  | ({ type: 'series' } & SeriesState)
+  | { type: 'error'; message: string; refused?: JoinRefusal }
   | { type: 'pong' };

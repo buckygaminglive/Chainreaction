@@ -19,6 +19,9 @@ export const PLAYER_THEMES: ColorTheme[] = [
   { name: 'Copper', base: 0x18e0c0, light: 0xb4fff2, css: '#18e0c0' },
   { name: 'Lithium', base: 0xff5cc0, light: 0xffc2e8, css: '#ff5cc0' },
   { name: 'Calcium', base: 0xff7a2f, light: 0xffcaa8, css: '#ff7a2f' },
+  // Seats nine and ten, for big pass-and-play tables.
+  { name: 'Indium', base: 0x4d7cff, light: 0xc4d4ff, css: '#4d7cff' },
+  { name: 'Thallium', base: 0xc6f23a, light: 0xedffb8, css: '#c6f23a' },
 ];
 
 /** Graphite lab bench, one cyan energy accent — no second hue in the chrome.

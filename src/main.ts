@@ -4,7 +4,8 @@ import type { EngineSnapshot, PlayerConfig, MoveEvent, MoveResult } from './game
 import { DEFAULT_MODE, GAME_MODES, MODE_ORDER, type GameModeKey } from './game/modes';
 import { layoutForMode, randomSeed } from './game/cells';
 import { layoutFor } from './render/orbLayout';
-import { chooseMove, chooseMoveDeep, skillForRound } from './game/ai';
+import { chooseMove, chooseMoveDeep, choosePower, skillForRound } from './game/ai';
+import { POWERS, POWER_CHAIN, POWER_SLOTS, type PowerKey } from './game/powers';
 import { pickBot, type Bot } from './game/bots';
 import { stats, levelProgress } from './game/stats';
 import {
@@ -35,6 +36,9 @@ import {
   prefs,
   MAX_NAME_LENGTH,
   MAX_CALLSIGN_LENGTH,
+  MAX_SEATS,
+  CUSTOM_MIN,
+  CUSTOM_MAX,
   type MotionPref,
   type OrientationPref,
 } from './game/prefs';
@@ -42,17 +46,21 @@ import {
 // so the renderer is pulled in on demand when a match actually starts — the
 // menu, the online screens and the join-by-link flow all load without it.
 import type { ThreeRenderer, OrbStyle } from './render3d/ThreeRenderer';
+import type { IntroCue, MatchIntro } from './render3d/MatchIntro';
+import type { VictoryCinematic, VictoryCue, VictoryWinner } from './render3d/VictoryCinematic';
+import { crewSvg } from './art/crew';
 import { PLAYER_THEMES } from './render/theme';
 import { modePreview } from './render/modePreview';
 import { modeArtSvg } from './art/modeArt';
-import { sfx } from './sfx/Sfx';
+import { sfx, type ClipHandle } from './sfx/Sfx';
 import { haptics } from './sfx/Haptics';
 import { NetClient } from './net/NetClient';
 import { account } from './net/account';
 import { initProfile, renderProfile } from './ui/profile';
 import { attachSheet, attachSwipePager } from './ui/sheet';
-import { ICON_SOUND_OFF, ICON_SOUND_ON } from './ui/icons';
-import { avatarSvg, crewFor, defaultAvatarFor, DEFAULT_AVATAR } from './render/avatar';
+import { ICON_CLOSE, ICON_SOUND_OFF, ICON_SOUND_ON, POWER_ICONS } from './ui/icons';
+import { avatarSvg, crewFor, CREW_KEYS, defaultAvatarFor, DEFAULT_AVATAR } from './render/avatar';
+import { bestFit, boardAspect, maxDims, roomBoardOk, shouldTurn, suggestRoomBoard, swapDims } from './game/boardFit';
 import { renderShareCard } from './art/shareImage';
 import type { ShareCardData, ShareCell } from './art/shareCard';
 import { randomPlayerName } from './game/names';
@@ -71,7 +79,7 @@ import {
 } from './net/taunts';
 import { TYPED_COOLDOWN_MS, TYPED_MAX, cleanTyped } from './net/chatFilter';
 import { LEAVE_PENALTY, PLACE_POINTS, ordinal, type RankedPlayers } from './net/rankPoints';
-import type { BoardSizeKey, NetPlayer } from './net/protocol';
+import { LEGACY_MAX_PLAYERS, ROOM_MAX_PLAYERS, type BoardSizeKey, type NetPlayer, type SeriesState } from './net/protocol';
 
 const BOARD_SIZES: Record<BoardSizeKey, { rows: number; cols: number }> = {
   small: { rows: 9, cols: 5 },
@@ -101,8 +109,62 @@ function useLandscape(): boolean {
 }
 
 /** The dimensions a local game would actually be played on. */
-function boardDims(size: BoardSizeKey = boardSizeKey) {
-  return orient(BOARD_SIZES[size], useLandscape());
+function boardDims(size?: BoardSizeKey) {
+  if (size === undefined && customBoard) return customAuto ? suggestCustom(numPlayers) : fitCustom(customRows, customCols);
+  return orient(BOARD_SIZES[size ?? boardSizeKey], useLandscape());
+}
+
+// ---------- Custom board (pass and play) ----------
+/** Smallest a cell may be drawn, in CSS pixels. Under this a fingertip
+ *  covers more than one cell and taps start landing on the wrong one. */
+const MIN_CELL_PX = 30;
+
+/** Tables this big get a player tray under the board instead of a row of
+ *  pills along the top. */
+const TRAY_MIN_PLAYERS = 5;
+
+/** Columns in the tray: one row across a wide screen, two on a tall one. */
+function trayColumns(players: number): number {
+  return screenPrefersLandscape() ? players : Math.ceil(players / 2);
+}
+
+/** The space the board gets in a local match with this many players: the
+ *  window less the top bar, the clock row in timed modes, and the tray. */
+function boardSpacePx(
+  players = numPlayers,
+  timed: boolean = !!GAME_MODES[modeKey].turnSeconds
+): { w: number; h: number } {
+  const wide = window.innerWidth >= 600;
+  const hud = wide ? 66 : 60;
+  const clock = timed ? (wide ? 26 : 22) : 0;
+  const tray = players < TRAY_MIN_PLAYERS ? 0 : screenPrefersLandscape() ? 72 : wide ? 166 : 146;
+  const banner = GAME_MODES[modeKey].seriesLength > 1 || GAME_MODES[modeKey].solo || GAME_MODES[modeKey].teams ? 24 : 0;
+  const powers = GAME_MODES[modeKey].powers ? 58 : 0;
+  return { w: Math.max(200, window.innerWidth), h: Math.max(200, window.innerHeight - hud - clock - tray - banner - powers) };
+}
+
+function customLimits(): { rows: number; cols: number } {
+  return maxDims(boardSpacePx(), MIN_CELL_PX, CUSTOM_MIN, CUSTOM_MAX);
+}
+
+/** Every player needs room to start and to be chased: at least six cells per
+ *  player, or a big table is over before anyone has a corner. */
+function minCellsFor(players: number): number {
+  return Math.max(CUSTOM_MIN * CUSTOM_MIN, players * 6);
+}
+
+/** A custom board clamped to what this screen can draw. */
+function fitCustom(rows: number, cols: number): { rows: number; cols: number } {
+  const lim = customLimits();
+  return {
+    rows: Math.min(lim.rows, Math.max(CUSTOM_MIN, rows)),
+    cols: Math.min(lim.cols, Math.max(CUSTOM_MIN, cols)),
+  };
+}
+
+/** The board that best fills this screen for this many players. */
+function suggestCustom(players: number): { rows: number; cols: number } {
+  return bestFit(boardSpacePx(), Math.max(60, players * 8), customLimits(), CUSTOM_MIN, orientationPref);
 }
 
 /** A chain has to reach this depth before it's worth interrupting the board
@@ -130,8 +192,6 @@ const ATTRACT_RESTART_MS = 2200;
 /** How hard the attract seats play. Well short of 1: a perfect game is a
  *  cagey one, and the title screen wants cascades. */
 const ATTRACT_SKILL = 0.55;
-/** Pause between pops on the finished board under the result card. */
-const VICTORY_LAP_MS = 1150;
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -145,6 +205,10 @@ const reducedMotion = () =>
 
 let numPlayers = 2;
 let boardSizeKey: BoardSizeKey = 'medium';
+let customBoard = false;
+let customRows = 11;
+let customCols = 6;
+let customAuto = true;
 let orbStyle: OrbStyle = 'dots';
 let modeKey: GameModeKey = DEFAULT_MODE;
 let engine: GameEngine | null = null;
@@ -183,6 +247,14 @@ let matchBestCapture = 0;
 /** Games won per player id in a Tournament series. */
 let seriesScore = new Map<number, number>();
 let seriesGame = 1;
+/** Where an online Tournament stands, as the relay last said. */
+type LiveSeries = SeriesState & { nextAt: number };
+let netSeries: LiveSeries | null = null;
+let netSeriesTimer = 0;
+/** The next update, until the board catches up with it. */
+let pendingSeries: LiveSeries | null = null;
+/** Who won the game on the result card. */
+let lastWinnerId = -1;
 let survivalRound = 1;
 
 // ---------- Online state ----------
@@ -192,7 +264,6 @@ let myPlayerId = -1;
 let lobbyBoardSize: BoardSizeKey = 'medium';
 /** The room's orientation. The host's choice, applied to everyone — a board
  *  cannot be tall for one player and wide for another. */
-let lobbyLandscape = false;
 let lobbyOrbStyle: OrbStyle = 'dots';
 let lobbyMode: GameModeKey = DEFAULT_MODE;
 let intentionalDisconnect = false;
@@ -248,6 +319,7 @@ const musicValueEl = $('music-value');
 const hapticsGroup = $('haptics-group');
 const hapticsNoteEl = $('haptics-note');
 const motionGroup = $('motion-group');
+const introGroup = $('intro-group');
 const telemetryGroup = $('telemetry-group');
 const telemetryNoteEl = $('telemetry-note');
 const ALL_SCREENS = [screenMenu, screenDailyPage, screenOnline, screenBoards, screenProfile, screenGame, screenLobby, screenRanked];
@@ -268,6 +340,7 @@ const modeLegendEl = $('mode-legend');
 const levelChipEl = $('level-chip');
 
 const playPillsEl = $('player-pills');
+const playerTrayEl = $('player-tray');
 const boardHost = $('board-host');
 const chainReadoutEl = $('chain-readout');
 const boardToastEl = $('board-toast');
@@ -280,6 +353,10 @@ const tauntBarEl = $('taunt-bar');
 const tauntToggleEl = $<HTMLButtonElement>('taunt-toggle');
 const tauntPaletteEl = $('taunt-palette');
 const tauntFeedEl = $('taunt-feed');
+const powerBarEl = $('power-bar');
+const powerSlotsEl = $('power-slots');
+const powerInfoEl = $('power-info');
+const powerSlamEl = $('power-slam');
 const chatToggleEl = $<HTMLButtonElement>('chat-toggle');
 const chatPaletteEl = $('chat-palette');
 const rematchStateEl = $('rematch-state');
@@ -531,8 +608,13 @@ function applyStoredPrefs() {
   const stored = prefs.get();
   numPlayers = stored.players;
   boardSizeKey = stored.boardSize;
+  customBoard = stored.customBoard;
+  customRows = stored.customRows;
+  customCols = stored.customCols;
+  customAuto = stored.customAuto;
   muted = stored.muted;
   motionPref = stored.motion;
+  introPref = stored.intro;
   orientationPref = stored.orientation;
   localNames = stored.names;
   callsign = stored.callsign;
@@ -550,15 +632,14 @@ function applyStoredPrefs() {
   sfx.volume = stored.volume;
   sfx.musicVolume = stored.music;
   haptics.enabled = stored.haptics;
-  markSegment(boardSizeGroup, 'size', boardSizeKey);
+  markSegment(boardSizeGroup, 'size', customBoard ? 'custom' : boardSizeKey);
+  renderCustomBoard();
   // 'auto' resolves against this screen, so the control shows what will
   // actually happen rather than the word "auto".
   const landscape = useLandscape();
-  markSegment(orientationGroup, 'orient', landscape ? 'landscape' : 'portrait');
+  markOrientation();
   relabelSizes(boardSizeGroup, landscape);
-  lobbyLandscape = landscape;
   markSegment(lobbyOrientationGroup, 'orient', landscape ? 'landscape' : 'portrait');
-  relabelSizes(lobbyBoardSizeGroup, landscape);
   renderSettings();
   applyMotionPref();
   sfx.startBed();
@@ -569,6 +650,10 @@ function persistPrefs() {
   prefs.save({
     mode: modeKey,
     boardSize: boardSizeKey,
+    customBoard,
+    customRows,
+    customCols,
+    customAuto,
     players: numPlayers,
     orbStyle,
     muted,
@@ -576,6 +661,7 @@ function persistPrefs() {
     music: sfx.musicVolume,
     haptics: haptics.enabled,
     motion: motionPref,
+    intro: introPref,
     orientation: orientationPref,
     names: localNames,
     callsign,
@@ -592,6 +678,7 @@ function renderSettings() {
   musicRange.value = String(Math.round(sfx.musicVolume * 100));
   musicValueEl.textContent = `${Math.round(sfx.musicVolume * 100)}%`;
   markSegment(hapticsGroup, 'haptics', haptics.enabled ? '1' : '0');
+  markSegment(introGroup, 'intro', introPref ? '1' : '0');
   hapticsNoteEl.classList.toggle('hidden', haptics.available);
   markSegment(telemetryGroup, 'telemetry', telemetry.enabled ? '1' : '0');
   // Saying "on" over a build that collects nothing would be a lie the player
@@ -657,14 +744,15 @@ function renderModeGrid(host: HTMLElement, selected: GameModeKey, onlineOnly: bo
   for (const key of MODE_ORDER) {
     const mode = GAME_MODES[key];
     if (onlineOnly && !mode.online) continue;
-    if (freeForAllOnly && mode.teams) continue;
+    // Ranked is a single free-for-all game.
+    if (freeForAllOnly && (mode.teams || mode.seriesLength > 1)) continue;
     const btn = document.createElement('button');
     btn.className = 'mode-card' + (key === selected ? ' active' : '');
     btn.dataset.mode = key;
     btn.setAttribute('aria-pressed', String(key === selected));
     btn.innerHTML =
       `<span class="mc-art">${modeArtSvg(key, 160)}</span>` +
-      `<span class="mc-name">${mode.name}${!onlineOnly && !mode.online ? '<span class="local-tag">local</span>' : ''}</span>`;
+      `<span class="mc-name">${mode.name}${!onlineOnly && !mode.online ? '<span class="local-tag">local</span>' : ''}${onlineOnly && mode.fun ? '<span class="fun-tag">fun</span>' : ''}</span>`;
     btn.addEventListener('click', () => {
       sfx.unlock();
       sfx.buttonTap();
@@ -692,8 +780,9 @@ function selectMode(key: GameModeKey) {
   const mode = GAME_MODES[key];
   // Modes with a fixed roster (2v2, one-v-system) own the player count.
   if (mode.fixedPlayers !== null) numPlayers = mode.fixedPlayers;
-  else numPlayers = Math.min(6, Math.max(2, numPlayers));
+  else numPlayers = Math.min(MAX_SEATS, Math.max(2, numPlayers));
   playersCountEl.textContent = String(numPlayers);
+  renderCustomBoard();
   playersFieldEl.classList.toggle('dimmed', mode.fixedPlayers !== null);
   playersNoteEl.classList.toggle('hidden', mode.fixedPlayers === null);
   if (mode.fixedPlayers !== null) {
@@ -732,6 +821,7 @@ function selectQuickMode(key: GameModeKey) {
   quickMode = key;
   renderModeGrid(quickModeGroup, quickMode, true, selectQuickMode, true);
   renderQuickPreview();
+  renderQuickPoints();
 }
 
 /**
@@ -747,7 +837,9 @@ function selectQuickMode(key: GameModeKey) {
  *  20 seconds unless the mode sets its own. */
 function onlineBlurb(key: GameModeKey): string {
   const spec = GAME_MODES[key];
+  if (spec.fun) return `Fun mode: ${spec.blurb.replace(/^The classic board/, 'the classic board')} Matched like ranked, but your rank never moves.`;
   if (spec.turnSeconds) return spec.blurb;
+  if (spec.seriesLength > 1) return 'A series of games, with the score kept between them. 20 seconds per turn unless the host changes it.';
   return `${spec.blurb.replace(/^Untimed\.\s*/, '')} Online: 20 seconds per turn; miss three and you're out.`;
 }
 
@@ -764,11 +856,84 @@ function stepPlayers(delta: number) {
   if (GAME_MODES[modeKey].fixedPlayers !== null) return;
   sfx.unlock();
   sfx.buttonTap();
-  numPlayers = Math.min(6, Math.max(2, numPlayers + delta));
+  numPlayers = Math.min(MAX_SEATS, Math.max(2, numPlayers + delta));
   playersCountEl.textContent = String(numPlayers);
   renderRoster();
+  renderCustomBoard();
+  if (customBoard) renderModePreview();
   persistPrefs();
 }
+
+const customBoardEl = $('custom-board');
+const customRowsEl = $('custom-rows');
+const customColsEl = $('custom-cols');
+const customNoteEl = $('custom-note');
+const customFitEl = $('custom-fit');
+
+/** Shows the custom steppers and explains the limits this screen puts on the size. */
+function renderCustomBoard() {
+  customBoardEl.classList.toggle('hidden', !customBoard);
+  if (!customBoard) return;
+  const fitted = customAuto ? suggestCustom(numPlayers) : fitCustom(customRows, customCols);
+  customRows = fitted.rows;
+  customCols = fitted.cols;
+  customRowsEl.textContent = String(customRows);
+  customColsEl.textContent = String(customCols);
+  customFitEl.classList.toggle('on', customAuto);
+  customFitEl.textContent = customAuto ? 'Fitted to screen' : 'Fit to screen';
+  const lim = customLimits();
+  const need = minCellsFor(numPlayers);
+  const cells = customRows * customCols;
+  customBoardEl.querySelectorAll<HTMLButtonElement>('.stepper-btn').forEach((btn) => {
+    const isRows = btn.dataset.dim === 'rows';
+    const value = isRows ? customRows : customCols;
+    const max = isRows ? lim.rows : lim.cols;
+    btn.disabled = Number(btn.dataset.step) > 0 ? value >= max : value <= CUSTOM_MIN;
+  });
+  customNoteEl.classList.toggle('warn', cells < need);
+  customNoteEl.textContent =
+    cells < need
+      ? `${cells} cells is tight for ${numPlayers} players. ${need}+ is recommended; tap Fit to screen.`
+      : `Up to ${lim.rows}×${lim.cols} fits this screen with cells big enough to tap.`;
+}
+
+customBoardEl.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.stepper-btn');
+  if (!btn || btn.disabled) return;
+  sfx.unlock();
+  sfx.buttonTap();
+  const step = Number(btn.dataset.step);
+  customAuto = false;
+  if (btn.dataset.dim === 'rows') customRows += step;
+  else customCols += step;
+  // Sized past the chosen direction by hand: the size is the newer choice.
+  if (
+    (orientationPref === 'portrait' && customCols > customRows) ||
+    (orientationPref === 'landscape' && customRows > customCols)
+  ) {
+    orientationPref = 'auto';
+    markOrientation();
+  }
+  renderCustomBoard();
+  renderModePreview();
+  persistPrefs();
+});
+
+customFitEl.addEventListener('click', () => {
+  sfx.unlock();
+  sfx.buttonTap();
+  customAuto = true;
+  renderCustomBoard();
+  renderModePreview();
+  persistPrefs();
+});
+
+window.addEventListener('resize', () => {
+  if (customBoard && !screenSetup.classList.contains('hidden')) {
+    renderCustomBoard();
+    renderModePreview();
+  }
+});
 
 $('players-minus').addEventListener('click', () => stepPlayers(-1));
 $('players-plus').addEventListener('click', () => stepPlayers(1));
@@ -788,29 +953,141 @@ function onSegmentPick(group: HTMLElement, apply: (el: HTMLElement) => void) {
 }
 
 onSegmentPick(boardSizeGroup, (el) => {
-  boardSizeKey = el.dataset.size as BoardSizeKey;
+  customBoard = el.dataset.size === 'custom';
+  if (!customBoard) boardSizeKey = el.dataset.size as BoardSizeKey;
+  renderCustomBoard();
   // The preview is the real lattice, so it has to follow the board size too.
   renderModePreview();
   persistPrefs();
 });
 
-onSegmentPick(orientationGroup, (el) => {
-  orientationPref = el.dataset.orient === 'landscape' ? 'landscape' : 'portrait';
-  relabelSizes(boardSizeGroup, useLandscape());
-  renderModePreview();
-  persistPrefs();
-});
+const boardDirGroup = $('board-dir-group');
 
-onSegmentPick(lobbyOrientationGroup, (el) => {
-  lobbyLandscape = el.dataset.orient === 'landscape';
-  relabelSizes(lobbyBoardSizeGroup, lobbyLandscape);
-  net?.setLobby({ landscape: lobbyLandscape });
-});
+function markOrientation() {
+  markSegment(orientationGroup, 'orient', orientationPref);
+  markSegment(boardDirGroup, 'orient', orientationPref);
+  markSegment(lobbyOrientationGroup, 'orient', orientationPref);
+}
+
+/** One choice, offered in the match setup and in Settings. Turns the board on
+ *  screen at once if a match is being played. */
+function setOrientation(value: string | undefined) {
+  orientationPref = value === 'landscape' || value === 'portrait' ? value : 'auto';
+  markOrientation();
+  relabelSizes(boardSizeGroup, useLandscape());
+  if (
+    !customAuto &&
+    ((orientationPref === 'portrait' && customCols > customRows) ||
+      (orientationPref === 'landscape' && customRows > customCols))
+  ) {
+    [customRows, customCols] = [customCols, customRows];
+  }
+  renderCustomBoard();
+  renderModePreview();
+  if (engine) layoutMatch();
+  persistPrefs();
+}
+
+onSegmentPick(orientationGroup, (el) => setOrientation(el.dataset.orient));
+onSegmentPick(boardDirGroup, (el) => setOrientation(el.dataset.orient));
+
+// How the board faces is each player's own choice, so the room itself always
+// plays the upright board and every screen turns it to suit.
+onSegmentPick(lobbyOrientationGroup, (el) => setOrientation(el.dataset.orient));
+
+const lobbyCustomEl = $('lobby-custom');
+const lobbyTurnGroup = $('lobby-turn-group');
 
 onSegmentPick(lobbyBoardSizeGroup, (el) => {
+  if (el.dataset.size === 'custom') {
+    net?.setLobby({ custom: suggestRoomBoard(net.settings?.maxPlayers ?? 2) });
+    return;
+  }
   lobbyBoardSize = el.dataset.size as BoardSizeKey;
-  net?.setLobby({ boardSize: lobbyBoardSize, landscape: lobbyLandscape });
+  net?.setLobby({ boardSize: lobbyBoardSize, landscape: false, custom: null });
 });
+
+lobbyCustomEl.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.stepper-btn');
+  const now = net?.settings?.custom;
+  if (!btn || btn.disabled || !now) return;
+  sfx.buttonTap();
+  const step = Number(btn.dataset.step);
+  const next = btn.dataset.dim === 'rows' ? { rows: now.rows + step, cols: now.cols } : { rows: now.rows, cols: now.cols + step };
+  applyLobby({ custom: next });
+});
+
+$('lobby-fit').addEventListener('click', () => {
+  sfx.buttonTap();
+  applyLobby({ custom: suggestRoomBoard(net?.settings?.maxPlayers ?? 2) });
+});
+
+for (const [id, step] of [['lobby-max-minus', -1], ['lobby-max-plus', 1]] as const) {
+  $(id).addEventListener('click', () => {
+    if (!net?.settings) return;
+    sfx.buttonTap();
+    applyLobby({ maxPlayers: net.settings.maxPlayers + step });
+  });
+}
+
+onSegmentPick($('lobby-wins-group'), (el) => applyLobby({ winsNeeded: Number(el.dataset.wins) }));
+onSegmentPick(lobbyTurnGroup, (el) => applyLobby({ turnSeconds: Number(el.dataset.turn) }));
+
+/** Shows a change at once and sends it. The relay's answer replaces this, so
+ *  quick taps on a stepper count properly without waiting on the network. */
+function applyLobby(change: { custom?: { rows: number; cols: number }; maxPlayers?: number; turnSeconds?: number; winsNeeded?: number }) {
+  if (!net?.settings) return;
+  net.settings = { ...net.settings, ...change };
+  net.setLobby(change);
+  renderLobbySettings();
+}
+
+/** The room's settings as the relay last described them: the controls for the
+ *  host, and a picture and summary of the match for everyone. */
+function renderLobbySettings() {
+  const s = net?.settings ?? null;
+  // An older relay has none of these, and a control that does nothing is worse
+  // than no control.
+  screenLobby.querySelectorAll<HTMLElement>('[data-room-option]').forEach((el) => el.classList.toggle('hidden', !s));
+  $('lobby-summary-field').classList.toggle('hidden', !s);
+  lobbyCustomEl.classList.toggle('hidden', !s?.custom);
+  if (!net || !s) {
+    $('lobby-count').textContent = '';
+    return;
+  }
+  const here = net.players.filter((p) => p.connected).length;
+  $('lobby-count').textContent = `${here} of ${s.maxPlayers}`;
+  $('lobby-max').textContent = String(s.maxPlayers);
+  $<HTMLButtonElement>('lobby-max-minus').disabled = s.maxPlayers <= Math.max(2, here);
+  $<HTMLButtonElement>('lobby-max-plus').disabled = s.maxPlayers >= ROOM_MAX_PLAYERS;
+
+  if (s.mode !== lobbyMode) {
+    lobbyMode = s.mode;
+    renderModeGrid(lobbyModeGroup, lobbyMode, true, selectLobbyMode);
+  }
+  lobbyBoardSize = s.boardSize;
+  markSegment(lobbyBoardSizeGroup, 'size', s.custom ? 'custom' : s.boardSize);
+  if (s.custom) {
+    $('lobby-rows').textContent = String(s.custom.rows);
+    $('lobby-cols').textContent = String(s.custom.cols);
+    const { rows, cols } = s.custom;
+    lobbyCustomEl.querySelectorAll<HTMLButtonElement>('.stepper-btn').forEach((btn) => {
+      const step = Number(btn.dataset.step);
+      btn.disabled = !roomBoardOk(btn.dataset.dim === 'rows' ? { rows: rows + step, cols } : { rows, cols: cols + step });
+    });
+  }
+  const series = GAME_MODES[s.mode].seriesLength > 1;
+  $('lobby-wins-field').classList.toggle('hidden', !series);
+  markSegment($('lobby-wins-group'), 'wins', String(s.winsNeeded));
+  const own = GAME_MODES[s.mode].turnSeconds;
+  markSegment(lobbyTurnGroup, 'turn', String(s.turnSeconds));
+  lobbyTurnGroup.classList.toggle('dimmed', !!own);
+  $('lobby-turn-unit').textContent = own ? `${GAME_MODES[s.mode].name} is always ${own}` : 'seconds';
+
+  const dims = s.custom ?? BOARD_SIZES[s.boardSize];
+  $('lobby-preview').innerHTML = modePreview(s.mode, dims.rows, dims.cols).svg;
+  $('lobby-summary').textContent = `${GAME_MODES[s.mode].name}${series ? ` (first to ${s.winsNeeded})` : ''} · ${dims.rows}×${dims.cols} board · up to ${s.maxPlayers} players · ${s.turnSeconds}s turns`;
+}
 
 onSegmentPick(lobbyVisibilityGroup, (el) => {
   net?.setLobby({ isPublic: el.dataset.public === '1' });
@@ -826,6 +1103,11 @@ onSegmentPick(telemetryGroup, (el) => {
   // Kept outside prefs on purpose: a consent choice should not be reset by
   // anything that resets game settings.
   telemetry.enabled = el.dataset.telemetry === '1';
+});
+
+onSegmentPick(introGroup, (el) => {
+  introPref = el.dataset.intro !== '0';
+  persistPrefs();
 });
 
 onSegmentPick(motionGroup, (el) => {
@@ -1033,7 +1315,7 @@ function matchIsLive(): boolean {
 
 function confirmLeaveMatch(): Promise<boolean> {
   if (!matchIsLive()) return Promise.resolve(true);
-  const ranked = onlineMode && rankedMatch;
+  const ranked = onlineMode && rankedMatch && !GAME_MODES[modeKey].fun;
   return confirmDialog({
     title: 'Leave this match?',
     body: ranked
@@ -1129,8 +1411,15 @@ function startLocalRun() {
   if (net) disconnectNet();
   onlineMode = false;
   resetSeries();
-  void startLocalGame();
-  showScreen(screenGame);
+  const players = buildLocalPlayers();
+  void diveInto(
+    { colors: players.map((p) => p.color), title: GAME_MODES[modeKey].name, sub: versusLine(players.map((p) => p.name)) },
+    async () => {
+      showScreen(screenGame);
+      await startLocalGame();
+      return engine !== null && renderer !== null;
+    }
+  );
 }
 
 /** Play local opens the setup rather than starting straight away. Choosing to
@@ -1410,6 +1699,13 @@ function seriesDecided(): boolean {
   return false;
 }
 
+/** Tournament wins so far, each in its player's colour. */
+function netSeriesLine(): string {
+  return (netSeries?.score ?? [])
+    .map(([id, wins]) => `<span class="bv" style="color:${colorOf(id).css}">${wins}</span>`)
+    .join('–');
+}
+
 function renderMatchBanner() {
   const mode = GAME_MODES[modeKey];
   const parts: string[] = [];
@@ -1418,7 +1714,10 @@ function renderMatchBanner() {
     const line = engine
       ? engine.players.map((p) => `<span class="bv">${seriesScore.get(p.id) ?? 0}</span>`).join('–')
       : '';
-    parts.push(`game <span class="bv">${seriesGame}</span>/${mode.seriesLength}`, line);
+    parts.push(`game <span class="bv">${seriesGame}</span>`, line, `first to ${seriesTarget()}`);
+  }
+  if (onlineMode && netSeries && engine) {
+    parts.push(`game <span class="bv">${netSeries.game}</span>`, netSeriesLine(), `first to ${netSeries.winsNeeded}`);
   }
   if (!onlineMode && mode.solo) {
     parts.push(
@@ -1440,7 +1739,7 @@ function renderMatchBanner() {
   }
 
   // Head-to-head across rematches in this room, kept by the relay.
-  if (onlineMode && engine && roomScore.size > 0) {
+  if (onlineMode && engine && roomScore.size > 0 && !netSeries) {
     const line = engine.players.map((p) => `<span class="bv">${roomScore.get(p.id) ?? 0}</span>`).join('–');
     parts.push(`series ${line}`);
   }
@@ -1469,27 +1768,114 @@ function syncBoardTurnColor(immediate = false) {
 function renderPills() {
   if (!engine) return;
   const teamGame = engine.isTeamGame;
+  const count = engine.players.length;
+  const tray = count >= TRAY_MIN_PLAYERS;
+  layoutMatch();
+  const faces = playerFaces();
   playPillsEl.innerHTML = '';
+  playerTrayEl.innerHTML = '';
   engine.players.forEach((p) => {
     const theme = colorOf(p.id);
+    const active = p.id === engine!.currentPlayer().id && !engine!.gameOver;
     const pill = document.createElement('div');
-    pill.className = 'pill';
-    if (p.id === engine!.currentPlayer().id && !engine!.gameOver) pill.classList.add('active');
+    pill.className = tray ? 'seat' : 'pill';
+    if (active) pill.classList.add('active');
     if (!p.isAlive) pill.classList.add('eliminated');
     if (isOffline(p.id)) pill.classList.add('offline');
     const orbCount = countOrbs(p.id);
+    const held = engine!.heldBy(p.id);
+    const powerDots = held.length
+      ? `<span class="ppow" aria-label="${held.length} power${held.length > 1 ? 's' : ''}">${held.map((k) => `<i style="--pw:${POWERS[k].color}"></i>`).join('')}</span>`
+      : '';
     const youTag = onlineMode && p.id === myPlayerId ? ' · you' : '';
     const teamTag = teamGame ? `<span class="pteam">${TEAM_NAMES[p.team ?? 0].slice(-1)}</span>` : '';
-    pill.innerHTML =
-      `<span class="dot" style="background:${theme.css};box-shadow:0 0 7px ${theme.css}"></span>` +
-      `<span class="pname">${escapeHtml(p.name)}${youTag}</span>${teamTag}` +
-      `<span class="pscore">${orbCount}</span>`;
-    if (pill.classList.contains('active')) {
-      pill.style.borderColor = theme.css;
-      pill.style.boxShadow = `0 0 0 1px ${theme.css}44`;
+    const face = `<span class="pavatar">${faces.get(p.id)}</span>`;
+    const name = `<span class="pname">${escapeHtml(p.name)}${youTag}</span>`;
+    pill.style.setProperty('--pc', theme.css);
+    pill.innerHTML = `${face}${name}${teamTag}${powerDots}<span class="pscore">${orbCount}</span>`;
+    (tray ? playerTrayEl : playPillsEl).appendChild(pill);
+    if (tray && active) {
+      // The top bar keeps only whose turn it is.
+      const turn = document.createElement('div');
+      turn.className = 'pill active';
+      turn.style.setProperty('--pc', theme.css);
+      turn.innerHTML = `${face}${name}<span class="pscore">to play</span>`;
+      playPillsEl.appendChild(turn);
     }
-    playPillsEl.appendChild(pill);
   });
+  playPillsEl.classList.toggle('crowded', !tray && count >= 4);
+  syncClockVisibility();
+  renderPowerBar();
+}
+
+/** Puts the tray in or out and hands the board exactly the height it needs.
+ *  Depends only on the match and the window, never on the turn, so nothing
+ *  moves while a game is being played. */
+function layoutMatch() {
+  if (!engine) return;
+  const tray = engine.players.length >= TRAY_MIN_PLAYERS;
+  // A lesson talks about where things are, so it is never turned.
+  const turned =
+    !lessonMode &&
+    shouldTurn(engine, boardSpacePx(engine.players.length, matchTurnSeconds() > 0), orientationPref);
+  renderer?.setTurned(turned);
+  screenGame.classList.toggle('has-tray', tray);
+  if (!tray) return;
+  screenGame.style.setProperty('--board-aspect', String(boardAspect(turned ? swapDims(engine) : engine)));
+  const seats = engine.players.length;
+  const cols = trayColumns(seats);
+  screenGame.style.setProperty('--tray-cols', String(cols));
+  screenGame.style.setProperty('--tray-rows', String(Math.ceil(seats / cols)));
+}
+
+window.addEventListener('resize', () => {
+  if (engine && !screenGame.classList.contains('hidden')) layoutMatch();
+});
+
+/** The current account's avatar key, or the stable default for it. */
+function myAvatarKey(): string {
+  const profile = account.profile;
+  return profile?.avatar || (profile ? defaultAvatarFor(profile.id) : 'c1');
+}
+
+/** The face for every seat.
+ *  - Online: the avatar the relay passed along.
+ *  - The computer seat named Nova is Nova's own face.
+ *  - Everyone else gets a crew member picked from their name, stepping on to
+ *    the next free one so no two of them share a face. */
+function playerFaces(): Map<number, string> {
+  const faces = new Map<number, string>();
+  for (const [id, key] of playerFaceKeys()) faces.set(id, key === 'nova' ? novaFaceSvg(64) : avatarSvg(key, 64));
+  return faces;
+}
+
+/** Which character each seat is: an avatar key, or 'nova' for Nova's seat. */
+function playerFaceKeys(): Map<number, string> {
+  const keys = new Map<number, string>();
+  const used = new Set<string>();
+  const open: { id: number; name: string }[] = [];
+  for (const p of engine?.players ?? []) {
+    const aiSeat = !onlineMode && (activeBot || GAME_MODES[modeKey].solo) && p.id === AI_PLAYER_ID;
+    const mine = onlineMode ? p.id === myPlayerId : p.id === 0 && !lessonMode;
+    const key = mine ? myAvatarKey() : onlineMode ? net?.players.find((n) => n.id === p.id)?.avatar : undefined;
+    if (aiSeat && p.name === 'Nova') keys.set(p.id, 'nova');
+    else if (key) {
+      keys.set(p.id, key);
+      used.add(crewFor(key));
+    } else open.push(p);
+  }
+  for (const p of open) {
+    let i = CREW_KEYS.indexOf(crewFor(defaultAvatarFor(`name:${p.name}`)));
+    for (let n = 0; n < CREW_KEYS.length && used.has(CREW_KEYS[i]); n++) i = (i + 1) % CREW_KEYS.length;
+    used.add(CREW_KEYS[i]);
+    keys.set(p.id, CREW_KEYS[i]);
+  }
+  return keys;
+}
+
+/** A seat's character as a full figure, for the victory stage. */
+function characterSvg(key: string, size: number): string {
+  return crewSvg(key === 'nova' ? 'nova' : crewFor(key), size, true);
 }
 
 /** Whether an online player is currently dropped. Their seat is held and they
@@ -1581,6 +1967,236 @@ function showBoardToast(text: string, color = 'var(--accent)') {
   boardToastEl.classList.add('show');
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => boardToastEl.classList.remove('show'), 1800);
+}
+
+// ---------- Powers (Chaos) ----------
+/** The power being aimed, and the cell picked for it (tap again to confirm). */
+let aimingPower: PowerKey | null = null;
+let aimPick: { row: number; col: number } | null = null;
+let slamTimer: ReturnType<typeof setTimeout> | null = null;
+/** A card that has just been earned, drawn with its entrance once. */
+let freshPower: { player: number; power: PowerKey } | null = null;
+
+function powerHex(power: PowerKey): number {
+  return parseInt(POWERS[power].color.slice(1), 16);
+}
+
+/** Whose cards the bar shows: yours online or against the computer, and the
+ *  player to move when passing one device around. */
+function powerViewer(): number | null {
+  if (!engine?.powers || dailyMode || lessonMode) return null;
+  if (onlineMode) return myPlayerId;
+  if (activeBot || GAME_MODES[modeKey].solo) return 0;
+  return engine.currentPlayer().id;
+}
+
+/** The viewer's turn, so the cards are live (drawn lit). */
+function cardsLive(): boolean {
+  const viewer = powerViewer();
+  return !!engine && viewer !== null && !engine.gameOver && engine.currentPlayer().id === viewer;
+}
+
+/** Live and the board is not mid-animation, so a card can be used now. */
+function canUseCards(): boolean {
+  return cardsLive() && !animating;
+}
+
+function renderPowerBar() {
+  const viewer = powerViewer();
+  powerBarEl.classList.toggle('hidden', viewer === null);
+  if (viewer === null || !engine) return;
+  const held = engine.heldBy(viewer);
+  const usable = cardsLive();
+  if (aimingPower && (!usable || !held.includes(aimingPower))) {
+    aimingPower = null;
+    aimPick = null;
+    renderer?.setMarks('targets', null);
+    renderer?.setMarks('preview', null);
+  }
+
+  powerSlotsEl.innerHTML = '';
+  for (let i = 0; i < POWER_SLOTS; i++) {
+    const key = held[i];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    if (!key) {
+      btn.className = 'power-card empty';
+      btn.disabled = true;
+      btn.textContent = `×${POWER_CHAIN}`;
+      btn.setAttribute('aria-label', `Empty slot. A chain of ${POWER_CHAIN} earns a power`);
+    } else {
+      const spec = POWERS[key];
+      btn.className = 'power-card';
+      btn.style.setProperty('--pw', spec.color);
+      btn.innerHTML = POWER_ICONS[key];
+      btn.setAttribute('aria-label', `${spec.name}: ${spec.blurb}`);
+      btn.title = `${spec.name}: ${spec.blurb}`;
+      if (!usable) btn.classList.add('waiting');
+      if (aimingPower === key && held.indexOf(key) === i) btn.classList.add('armed');
+      const isFresh = freshPower && freshPower.player === viewer && freshPower.power === key && held.lastIndexOf(key) === i;
+      if (isFresh) btn.classList.add('fresh');
+      btn.addEventListener('click', () => armPower(key));
+    }
+    powerSlotsEl.appendChild(btn);
+  }
+  freshPower = null;
+  renderPowerInfo(held, usable);
+}
+
+function renderPowerInfo(held: PowerKey[], usable: boolean) {
+  powerInfoEl.style.removeProperty('--pw');
+  if (aimingPower) {
+    const spec = POWERS[aimingPower];
+    powerInfoEl.style.setProperty('--pw', spec.color);
+    const ready = spec.target === 'none' || aimPick !== null;
+    const line =
+      spec.target === 'none'
+        ? `<b>${spec.name}</b> ${escapeHtml(spec.blurb)}`
+        : aimPick
+          ? `<b>${spec.name}</b> Tap the same cell again, or press Use`
+          : `<b>${spec.name}</b> ${escapeHtml(spec.aim)}`;
+    powerInfoEl.innerHTML = `<span class="pi-text">${line}</span>
+      <button type="button" class="pi-btn" data-act="cancel" aria-label="Cancel">${ICON_CLOSE}</button>
+      <button type="button" class="pi-btn go" data-act="use" ${ready ? '' : 'disabled'}>Use</button>`;
+    powerInfoEl.querySelector<HTMLButtonElement>('[data-act="cancel"]')!.onclick = () => {
+      sfx.buttonTap();
+      endAiming();
+    };
+    powerInfoEl.querySelector<HTMLButtonElement>('[data-act="use"]')!.onclick = () => {
+      if (!aimingPower) return;
+      if (POWERS[aimingPower].target === 'none') commitPower(aimingPower);
+      else if (aimPick) commitPower(aimingPower, aimPick.row, aimPick.col);
+    };
+    return;
+  }
+  let text: string;
+  if (!held.length) text = `Set off a chain of <b>${POWER_CHAIN}</b> to earn a power`;
+  else if (usable) text = 'Tap a power to use it. It takes your turn';
+  else text = 'Your powers are ready for your turn';
+  powerInfoEl.innerHTML = `<span class="pi-text">${text}</span>`;
+}
+
+function armPower(power: PowerKey) {
+  if (!engine || !renderer || !canUseCards()) return;
+  sfx.unlock();
+  if (aimingPower === power) {
+    sfx.buttonTap();
+    endAiming();
+    return;
+  }
+  sfx.powerArm();
+  haptics.place();
+  aimingPower = power;
+  aimPick = null;
+  renderer.setMarks('preview', null);
+  if (POWERS[power].target !== 'none') {
+    const targets = engine.powerTargets(power);
+    if (!targets.length) {
+      aimingPower = null;
+      showBoardToast(`Nowhere to use ${POWERS[power].name} right now`, POWERS[power].color);
+      renderPowerBar();
+      return;
+    }
+    renderer.setMarks('targets', targets, powerHex(power));
+  }
+  renderPowerBar();
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && aimingPower) endAiming();
+});
+
+function endAiming() {
+  if (!aimingPower && !aimPick) return;
+  aimingPower = null;
+  aimPick = null;
+  renderer?.setMarks('targets', null);
+  renderer?.setMarks('preview', null);
+  renderPowerBar();
+}
+
+/** The 3×3 a surge or black hole would hit, or just the cell. */
+function powerArea(power: PowerKey, row: number, col: number): { row: number; col: number }[] {
+  if (!engine) return [];
+  if (power !== 'surge' && power !== 'blackhole') return [{ row, col }];
+  const out: { row: number; col: number }[] = [];
+  for (let dr = -1; dr <= 1; dr++)
+    for (let dc = -1; dc <= 1; dc++) {
+      const r = row + dr;
+      const c = col + dc;
+      if (engine.inBounds(r, c) && !engine.isVoid(r, c)) out.push({ row: r, col: c });
+    }
+  return out;
+}
+
+function onAimTap(row: number, col: number) {
+  if (!engine || !renderer || !aimingPower || !canUseCards()) return;
+  const power = aimingPower;
+  if (POWERS[power].target === 'none') return;
+  if (!engine.canUsePower(power, row, col)) {
+    powerInfoEl.classList.remove('shake');
+    void powerInfoEl.offsetWidth;
+    powerInfoEl.classList.add('shake');
+    haptics.place();
+    return;
+  }
+  if (aimPick && aimPick.row === row && aimPick.col === col) {
+    commitPower(power, row, col);
+    return;
+  }
+  aimPick = { row, col };
+  sfx.buttonTap();
+  renderer.setMarks('preview', powerArea(power, row, col), powerHex(power));
+  renderPowerBar();
+}
+
+function commitPower(power: PowerKey, row?: number, col?: number) {
+  if (!engine || !renderer || !canUseCards()) return;
+  const ok = row === undefined || col === undefined ? engine.canUsePower(power) : engine.canUsePower(power, row, col);
+  if (!ok) return;
+  if (onlineMode) {
+    if (!net) return;
+    // As with a move: the board locks only once it is really on the wire, and
+    // it plays when the relay sends it back to everyone.
+    if (net.sendPower(power, row, col)) {
+      endAiming();
+      animating = true;
+      renderPowerBar();
+    }
+    return;
+  }
+  animating = true;
+  void applyAndAnimatePower(power, row, col);
+}
+
+/** The moment a power goes off: its name across the board. */
+function slamPower(power: PowerKey, player: number) {
+  const spec = POWERS[power];
+  const who = engine?.players.find((p) => p.id === player);
+  const by = onlineMode && player === myPlayerId ? 'You' : (who?.name ?? '');
+  powerSlamEl.style.setProperty('--pw', spec.color);
+  powerSlamEl.innerHTML = `<div class="ps-icon">${POWER_ICONS[power]}</div><div class="ps-name">${spec.name}</div><div class="ps-by">${escapeHtml(by)}</div>`;
+  powerSlamEl.classList.remove('go');
+  void powerSlamEl.offsetWidth;
+  powerSlamEl.classList.add('go');
+  if (slamTimer) clearTimeout(slamTimer);
+  slamTimer = setTimeout(() => powerSlamEl.classList.remove('go'), 1300);
+  boardFlashEl.style.color = spec.color;
+  boardFlashEl.classList.remove('pulse');
+  void boardFlashEl.offsetWidth;
+  boardFlashEl.classList.add('pulse');
+  sfx.powerUse(power);
+  haptics.explode(4);
+}
+
+function announcePowerEarned(player: number, power: PowerKey) {
+  const spec = POWERS[power];
+  const who = engine?.players.find((p) => p.id === player);
+  const mine = player === powerViewer() || (onlineMode && player === myPlayerId);
+  freshPower = { player, power };
+  sfx.powerEarned();
+  showBoardToast(mine && onlineMode ? `You earned ${spec.name}!` : `${who?.name ?? 'A player'} earned ${spec.name}`, spec.color);
+  renderPowerBar();
 }
 
 function hideChain() {
@@ -1938,7 +2554,56 @@ document.addEventListener('pointerdown', (e) => {
   setChatPaletteOpen(false);
 });
 
+/** A Tournament update. Kept at once, but shown only when the board has caught
+ *  up: it arrives with the winning move, before that move has played out. */
+function receiveSeries(s: SeriesState) {
+  pendingSeries = { ...s, nextAt: s.nextInMs === null ? 0 : Date.now() + s.nextInMs };
+  if (!screenWin.classList.contains('hidden')) {
+    applySeries();
+    return;
+  }
+  const generation = soundGeneration;
+  remoteMoves = remoteMoves.then(() => {
+    if (generation === soundGeneration) applySeries();
+  });
+}
+
+function applySeries() {
+  if (!pendingSeries) return;
+  const s = pendingSeries;
+  pendingSeries = null;
+  const ended = s.champion !== null && netSeries?.champion == null;
+  netSeries = s;
+  clearInterval(netSeriesTimer);
+  if (s.nextAt) netSeriesTimer = window.setInterval(renderNextGame, 500);
+  // Everyone else left while the card was up: it now names the champion.
+  if (ended && engine?.gameOver && !screenWin.classList.contains('hidden')) {
+    const view = resultPresentation(lastWinnerId);
+    winEyebrowEl.textContent = view.eyebrow;
+    winNameEl.textContent = view.name;
+    winVerbEl.textContent = view.verb;
+    playAgainBtn.textContent = view.action;
+    playAgainBtn.toggleAttribute('disabled', false);
+    rematchStateEl.classList.add('hidden');
+  }
+}
+
+/** The countdown to the next Tournament game, on the result card. */
+function renderNextGame() {
+  if (!onlineMode || !netSeries?.nextAt || netSeries.champion !== null || !engine?.gameOver) {
+    clearInterval(netSeriesTimer);
+    return;
+  }
+  const left = Math.max(0, Math.ceil((netSeries.nextAt - Date.now()) / 1000));
+  rematchStateEl.classList.remove('hidden');
+  rematchStateEl.textContent = left > 0 ? `Next game in ${left}s` : 'Starting…';
+}
+
 function renderRematchState(votes: number[], needed: number) {
+  if (onlineMode && netSeries && netSeries.champion === null) {
+    renderNextGame();
+    return;
+  }
   if (!onlineMode || !engine?.gameOver || needed < 2) {
     rematchStateEl.classList.add('hidden');
     return;
@@ -1952,12 +2617,58 @@ function renderRematchState(votes: number[], needed: number) {
 
 // ---------- Blitz turn clock ----------
 let clockRaf = 0;
+/** The relay's clock for the current online turn. Kept apart from the display:
+ *  the message arrives straight away, but the move or knock-out it follows is
+ *  queued behind whatever the board is still animating, and stopping the clock
+ *  for that move used to freeze this turn's countdown on screen while the
+ *  relay went on counting. */
+let netClock: { player: number; total: number; deadline: number } | null = null;
+
+/** Shows the relay's countdown, once the board has caught up with the turn it
+ *  belongs to. Called when the message lands and again whenever a move,
+ *  knock-out or match load finishes; the time left is always measured from when
+ *  the message arrived, so a late start shows the real time remaining. */
+function showNetClock() {
+  if (!onlineMode || !netClock || !engine || engine.gameOver || animating) return;
+  if (engine.currentPlayer().id !== netClock.player) return;
+  runTurnClock(netClock.total, false, Math.max(0, netClock.deadline - performance.now()));
+}
 
 function stopTurnClock() {
   if (clockRaf) cancelAnimationFrame(clockRaf);
   clockRaf = 0;
-  turnClockEl.classList.add('hidden');
+  // Never hidden mid-match: hiding it would give the board its space back and
+  // the grid would grow and shrink every turn. It just goes quiet.
+  turnClockEl.classList.add('idle');
   turnClockEl.classList.remove('urgent');
+}
+
+/** Seconds per turn in the current match, or 0 when it is untimed. Every
+ *  online match runs the relay's clock; locally only timed modes (Blitz). */
+function matchTurnSeconds(): number {
+  if (!engine || lessonMode) return 0;
+  if (onlineMode) return GAME_MODES[modeKey].turnSeconds || net?.settings?.turnSeconds || 20;
+  return GAME_MODES[modeKey].turnSeconds || 0;
+}
+
+/**
+ * Decides whether the clock row is shown for this match, and keeps it there.
+ * Its space is fixed for the whole match, so the board is laid out once and
+ * never resized by the clock appearing or disappearing.
+ */
+function syncClockVisibility() {
+  const seconds = matchTurnSeconds();
+  const shown = seconds > 0;
+  const wasHidden = turnClockEl.classList.contains('hidden');
+  turnClockEl.classList.toggle('hidden', !shown);
+  if (engine && !engine.gameOver) {
+    turnClockEl.style.setProperty('--clock-color', colorOf(engine.currentPlayer().id).css);
+  }
+  if (shown && wasHidden && !clockRaf) {
+    // Fresh match: start full rather than wherever the last one stopped.
+    turnClockFill.style.transform = 'scaleX(1)';
+    turnClockValue.textContent = seconds.toFixed(1);
+  }
 }
 
 /** Blitz is local-only for now: an online turn clock has to be enforced by the
@@ -1981,14 +2692,15 @@ function startTurnClock() {
  * expired and the one with the slowest connection always loses the argument —
  * so expiry here just stops the counter and waits for the move to arrive.
  */
-function runTurnClock(totalMs: number, autoPlay: boolean) {
+function runTurnClock(totalMs: number, autoPlay: boolean, leftMs = totalMs) {
   stopTurnClock();
   if (!engine || engine.gameOver) return;
 
-  const deadline = performance.now() + totalMs;
+  const deadline = performance.now() + leftMs;
   const generation = soundGeneration;
   let lastWholeSecond = -1;
-  turnClockEl.classList.remove('hidden');
+  turnClockEl.classList.remove('idle');
+  syncClockVisibility();
 
   const step = () => {
     if (generation !== soundGeneration || !engine || engine.gameOver) {
@@ -2061,6 +2773,13 @@ function maybeRunAiTurn() {
       animating = false;
       return;
     }
+    if (engine.powers) {
+      const pick = choosePower(engine, AI_PLAYER_ID, skill);
+      if (pick) {
+        void applyAndAnimatePower(pick.power, pick.row, pick.col);
+        return;
+      }
+    }
     const move =
       activeBot?.deep && engine.players.length === 2
         ? chooseMoveDeep(engine, AI_PLAYER_ID)
@@ -2103,7 +2822,8 @@ async function startLocalGame() {
     rows: size.rows,
     cols: size.cols,
     players: buildLocalPlayers(),
-    kinds: layoutForMode(modeKey, size.rows, size.cols, seed, survivalRound),
+    kinds: layoutForMode(modeKey, size.rows, size.cols, seed, survivalRound, GAME_MODES[modeKey].powers === true),
+    ...(GAME_MODES[modeKey].powers ? { powers: { seed } } : {}),
   });
   if (!(await mountGame(newEngine, orbStyle))) return;
   renderer!.setCellTapHandler(onCellTapLocal);
@@ -2125,6 +2845,9 @@ function leaveGameScreen() {
   lessonMode = false;
   lessonToken++;
   lessonBarEl.classList.add('hidden');
+  // The next match decides afresh whether it has a clock.
+  stopTurnClock();
+  turnClockEl.classList.add('hidden');
   lessonActionsEl.classList.add('hidden');
   novaDockEl.classList.remove('lesson');
   screenGame.classList.remove('lesson-on');
@@ -2159,14 +2882,558 @@ function leaveGameScreen() {
   boardToastEl.classList.remove('show');
 }
 
+// ---------- Match intro ----------
+/* The bomb-drop cutscene (render3d/MatchIntro.ts), loaded on demand like the
+ * board renderer. One at a time. A held intro is an online search: the bomb
+ * keeps falling until there is a match — or a bot — to dive into. */
+const INTRO_CLIPS = {
+  plane: '/audio/intro/plane.mp3',
+  release: '/audio/intro/release.mp3',
+  whistle: '/audio/intro/whistle.mp3',
+  wind: '/audio/intro/wind.wav',
+  dive: '/audio/intro/dive.mp3',
+  boom: '/audio/intro/boom.mp3',
+} as const;
+/** Never longer than this from finish() to the flash, whatever the browser
+ *  does to animation frames: a cutscene must not be able to hold a match up. */
+const INTRO_FINISH_LIMIT_MS = 6000;
+let introPref = true;
+let intro: MatchIntro | null = null;
+/** An intro whose scene is still loading. */
+let introPending: Promise<MatchIntro | null> | null = null;
+/** The intro a dive has taken over: nothing else may drop it now. */
+let introDiving: MatchIntro | null = null;
+/** Bumped whenever an intro is dropped, so its late sounds and a load still
+ *  in flight can tell they are stale. */
+let introToken = 0;
+let introSounds: ClipHandle[] = [];
+let introWind: ClipHandle | null = null;
+let introWindDone = false;
+
+function introEnabled(): boolean {
+  return introPref && !reducedMotion();
+}
+
+function versusLine(names: string[]): string {
+  return names.length === 2 ? `${names[0]}  vs  ${names[1]}` : `${names.length} players`;
+}
+
+function playIntroCue(cue: IntroCue) {
+  const token = introToken;
+  const track = (p: Promise<ClipHandle | null>) =>
+    p.then((h) => {
+      if (!h) return null;
+      if (token !== introToken) {
+        h.stop(0.05);
+        return null;
+      }
+      introSounds.push(h);
+      return h;
+    });
+  switch (cue) {
+    case 'plane':
+      void track(sfx.playClip(INTRO_CLIPS.plane, { gain: 0.85 }));
+      break;
+    case 'release':
+      void track(sfx.playClip(INTRO_CLIPS.release, { gain: 0.8 }));
+      break;
+    case 'whistle':
+      // One steady tone; the glide is what makes it fall.
+      void track(sfx.playClip(INTRO_CLIPS.whistle, { gain: 0.42, rate: 1.12, rateTo: 0.7, rateTime: 2.2 }));
+      break;
+    case 'wind':
+      introWindDone = false;
+      void track(sfx.playClip(INTRO_CLIPS.wind, { gain: 0.5, loop: true, fadeIn: 0.9 })).then((h) => {
+        if (!h) return;
+        // The dive can begin before the loop has even decoded.
+        if (introWindDone) h.stop(0.3);
+        else introWind = h;
+      });
+      break;
+    case 'dive':
+      introWindDone = true;
+      introWind?.stop(0.6);
+      introWind = null;
+      void track(sfx.playClip(INTRO_CLIPS.dive, { gain: 0.9 }));
+      break;
+    case 'boom':
+      void track(sfx.playClip(INTRO_CLIPS.boom, { gain: 1 }));
+      haptics.win();
+      break;
+  }
+}
+
+function stopIntroSounds(fade: number) {
+  introSounds.forEach((h) => h.stop(fade));
+  introSounds = [];
+  introWind = null;
+  introWindDone = true;
+}
+
+/** Starts an intro, or returns null when there is not going to be one (turned
+ *  off, reduced motion, or WebGL refused). */
+function beginIntro(o: { colors: number[]; hold?: boolean; startInFall?: boolean; title?: string; sub?: string }): Promise<MatchIntro | null> {
+  if (!introEnabled()) return Promise.resolve(null);
+  dropIntro();
+  const pending = loadIntro(o);
+  introPending = pending;
+  void pending.finally(() => {
+    if (introPending === pending) introPending = null;
+  });
+  return pending;
+}
+
+async function loadIntro(o: { colors: number[]; hold?: boolean; startInFall?: boolean; title?: string; sub?: string }): Promise<MatchIntro | null> {
+  const token = introToken;
+  // The title screen's board and the intro would be two WebGL contexts.
+  cancelScheduledAttract();
+  stopAttract();
+  sfx.unlock();
+  sfx.preloadClips(Object.values(INTRO_CLIPS));
+  // The board's chunk loads while the bomb falls, not after the flash.
+  void import('./render3d/ThreeRenderer');
+  // The scene's chunk can take a moment on a first run; a black curtain goes
+  // up at once so the tap visibly did something.
+  const curtain = document.createElement('div');
+  curtain.className = 'match-intro in';
+  document.body.appendChild(curtain);
+  let it: MatchIntro;
+  try {
+    const { MatchIntro: Intro } = await import('./render3d/MatchIntro');
+    if (token !== introToken) {
+      curtain.remove();
+      return null;
+    }
+    it = new Intro({ colors: o.colors, detail: currentDetail(), hold: o.hold, startInFall: o.startInFall, onCue: playIntroCue });
+  } catch (err) {
+    console.warn('[intro] skipped:', err);
+    curtain.remove();
+    return null;
+  }
+  intro = it;
+  // Held until the real layer has faded in over it.
+  setTimeout(() => curtain.remove(), 450);
+  if (o.title) it.setCaption(o.title, o.sub ?? '');
+  it.start();
+  return it;
+}
+
+/** Fades away whatever intro is up (a search cancelled or failed). */
+function dropIntro() {
+  const it = intro;
+  intro = null;
+  introPending = null;
+  introDiving = null;
+  introToken++;
+  clearSearchHud();
+  stopIntroSounds(0.25);
+  if (it) void it.cancel();
+}
+
+/**
+ * Plays the dive and runs `mount` behind its white flash, then fades the flash
+ * off the new board. Reuses the intro already falling (a search), otherwise
+ * starts one. With intros off, just mounts. Resolves with mount's answer.
+ */
+async function diveInto(
+  o: { colors: number[]; title: string; sub: string; startInFall?: boolean },
+  mount: () => Promise<boolean>,
+  now = false
+): Promise<boolean> {
+  // A search's intro may still be loading when its match turns up: wait for
+  // that one rather than throwing it away and loading the scene twice.
+  let it = intro ?? (introPending ? await introPending : null);
+  if (it && intro === it) it.setCaption(o.title, o.sub);
+  else it = await beginIntro(o);
+  if (it) {
+    introDiving = it;
+    clearSearchHud();
+    await Promise.race([it.finish(now), new Promise<void>((r) => setTimeout(r, INTRO_FINISH_LIMIT_MS))]);
+    // Dropped while diving: whoever dropped it is handling the screen.
+    if (intro !== it) return false;
+  }
+  const ok = await mount();
+  if (it && intro === it) {
+    intro = null;
+    introDiving = null;
+    if (ok) {
+      // The board comes out of the white zoomed in and glowing, and settles.
+      boardHost.classList.remove('going-critical', 'from-critical');
+      void boardHost.offsetWidth;
+      boardHost.classList.add('from-critical');
+      window.setTimeout(() => boardHost.classList.remove('from-critical'), 1250);
+      await it.reveal();
+    } else {
+      stopIntroSounds(0.2);
+      await it.cancel();
+    }
+  }
+  return ok;
+}
+
+// ---------- Victory cinematic ----------
+/* After a win: out of the bomb, the blast, the shock, the winner celebrating,
+ * then the result card on frosted glass over the settling cloud
+ * (render3d/VictoryCinematic.ts). Shares the intro's setting. Its layer lives
+ * inside #screen-win, under the card, so whatever puts the result away (Run
+ * again, Menu, the next online game, leaving the match) ends it too. */
+const VICTORY_CLIPS = {
+  critical: '/audio/victory/critical.mp3',
+  exit: '/audio/victory/exit.mp3',
+  blast: '/audio/victory/blast.mp3',
+  shock: '/audio/victory/shock.mp3',
+  aftermath: '/audio/victory/aftermath.wav',
+} as const;
+/** Without the takeover (reduced motion): how long the board's winning wave
+ *  plays before the cinematic takes over. With it, the white-out's length. */
+const VICTORY_DELAY_MS = 1000;
+/** Settles when the winning move's cascade has finished playing on the board. */
+let winCascade: Promise<void> = Promise.resolve();
+/** The game whose win the board takeover owns, so the afterglow stands aside. */
+let finaleGeneration = -1;
+
+/** The board going critical, as the hand-off to the victory cinematic: the
+ *  view pushes into the board while a white glow in the winner's colour swells
+ *  from its centre and fills the screen. The film opens on the same white, so
+ *  board → film is one continuous move instead of a cut. */
+const boardCrit = document.createElement('div');
+boardCrit.className = 'board-crit';
+boardCrit.setAttribute('aria-hidden', 'true');
+document.body.appendChild(boardCrit);
+function boardCritical(state: 'on' | 'off' | 'fade', css = '') {
+  const host = document.getElementById('board-host');
+  if (state === 'on') {
+    boardCrit.style.setProperty('--pc', css);
+    boardCrit.classList.remove('fade');
+    // Restart the animation even if a previous one was left at its end.
+    boardCrit.classList.remove('on');
+    void boardCrit.offsetWidth;
+    boardCrit.classList.add('on');
+    host?.classList.add('going-critical');
+    return;
+  }
+  host?.classList.remove('going-critical');
+  if (state === 'fade' && boardCrit.classList.contains('on')) {
+    boardCrit.classList.add('fade');
+    window.setTimeout(() => boardCrit.classList.remove('on', 'fade'), 450);
+  } else boardCrit.classList.remove('on', 'fade');
+}
+let victory: VictoryCinematic | null = null;
+let victoryToken = 0;
+let victorySounds: ClipHandle[] = [];
+const winHeroEl = $('win-hero');
+
+function victoryEnabled(): boolean {
+  return introEnabled();
+}
+
+function playVictoryCue(cue: VictoryCue, token: number) {
+  const track = (p: Promise<ClipHandle | null>) =>
+    p.then((h) => {
+      if (!h) return null;
+      if (token !== victoryToken) {
+        h.stop(0.05);
+        return null;
+      }
+      victorySounds.push(h);
+      return h;
+    });
+  switch (cue) {
+    case 'critical':
+      void track(sfx.playClip(VICTORY_CLIPS.critical, { gain: 0.7 }));
+      break;
+    case 'exit':
+      void track(sfx.playClip(VICTORY_CLIPS.exit, { gain: 0.8 }));
+      break;
+    case 'fall':
+      // The bomb's whistle, falling in pitch as it drops away from the lens.
+      void track(sfx.playClip(INTRO_CLIPS.whistle, { gain: 0.4, rate: 1.15, rateTo: 0.62, rateTime: 3.4 }));
+      break;
+    case 'blast':
+      stopVictorySounds(0.06);
+      void track(sfx.playClip(VICTORY_CLIPS.blast, { gain: 1 }));
+      haptics.win();
+      break;
+    case 'shock':
+      void track(sfx.playClip(VICTORY_CLIPS.shock, { gain: 0.95 }));
+      haptics.eliminate();
+      break;
+    case 'aftermath':
+      void track(sfx.playClip(VICTORY_CLIPS.aftermath, { gain: 0.3, loop: true, fadeIn: 1.5 }));
+      break;
+    case 'win':
+      sfx.win();
+      haptics.win();
+      break;
+    case 'skip':
+      stopVictorySounds(0.25);
+      break;
+  }
+}
+
+function stopVictorySounds(fade: number) {
+  victorySounds.forEach((h) => h.stop(fade));
+  victorySounds = [];
+}
+
+async function playVictory(o: {
+  generation: number;
+  winnerId: number;
+  short: boolean;
+  color: number;
+  css: string;
+  view: { eyebrow: string; name: string; verb: string };
+  winners: { key: string; name: string; css: string }[];
+  afterBoard: (() => void) | null;
+}) {
+  dropVictory();
+  const token = victoryToken;
+  const live = () => token === victoryToken && o.generation === soundGeneration;
+  sfx.preloadClips([...Object.values(VICTORY_CLIPS), INTRO_CLIPS.whistle]);
+  const load = import('./render3d/VictoryCinematic');
+  // The takeover: once the winning cascade has played out, the winner's colour
+  // floods the board, the board overloads to white, and the film opens on that
+  // white (renderer.finale). Without it the glow simply swells over the board.
+  const board = renderer;
+  const takeover = Boolean(board) && !reducedMotion();
+  let whiteAt = takeover ? Number.POSITIVE_INFINITY : performance.now();
+  const goWhite = () => {
+    if (!live() || whiteAt !== Number.POSITIVE_INFINITY) return;
+    whiteAt = performance.now();
+    boardCritical('on', o.css);
+  };
+  if (!takeover) boardCritical('on', o.css);
+  else finaleGeneration = o.generation;
+  const finale = (async () => {
+    if (!takeover || !board) return;
+    await Promise.race([winCascade, new Promise((r) => setTimeout(r, 6000))]);
+    if (!live()) return;
+    await board.finale(o.winnerId, {
+      onWave: (wave, cells, heat) => {
+        if (!live()) return;
+        // The board's own blasts, climbing the scale as the reaction runs on.
+        sfx.explode(0.6 + heat * 0.4, Math.min(12, Math.floor(wave / 2)), cells);
+        if (wave % 2 === 0) haptics.explode(Math.min(8, wave));
+      },
+      onDrop: (count, heat) => {
+        if (live() && heat < 0.7) sfx.place(Math.min(1, 0.3 + count * 0.05));
+      },
+      onOverload: (seconds) => {
+        if (live()) sfx.overload(seconds);
+      },
+      onWhite: goWhite,
+    });
+    goWhite();
+  })();
+  // The film starts once the board is white and the glow has covered it.
+  const whiteOut = async () => {
+    await finale;
+    const left = whiteAt + VICTORY_DELAY_MS - performance.now();
+    if (Number.isFinite(left) && left > 0) await new Promise((r) => setTimeout(r, left));
+  };
+  // Without the cinematic (it failed to load or start) the card simply shows.
+  const plain = () => {
+    boardCritical('fade');
+    renderer?.endFinale();
+    if (!live()) return;
+    screenWin.classList.remove('cine', 'cine-playing');
+    sfx.win();
+    showOverlay(screenWin);
+    o.afterBoard?.();
+  };
+  let cine: VictoryCinematic;
+  try {
+    const { VictoryCinematic: Cinematic } = await load;
+    if (!live()) return;
+    const winners: VictoryWinner[] = o.winners.map((w) => ({ svg: characterSvg(w.key, 256), name: w.name, css: w.css }));
+    cine = new Cinematic({
+      detail: currentDetail(),
+      color: o.color,
+      css: o.css,
+      winners,
+      eyebrow: o.view.eyebrow,
+      name: o.view.name,
+      verb: o.view.verb,
+      short: o.short,
+      onCue: (c) => playVictoryCue(c, token),
+      onBoard: () => {
+        if (victory !== cine) return null;
+        // The card's own copy of the winner, which the stage's flies into.
+        winHeroEl.innerHTML = o.winners
+          .map((w) => `<div class="wh-char" style="--pc:${w.css}">${characterSvg(w.key, 128)}</div>`)
+          .join('');
+        winHeroEl.classList.toggle('team', o.winners.length > 1);
+        winHeroEl.classList.add('pending');
+        return winHeroEl;
+      },
+      onCard: () => {
+        if (victory !== cine) return;
+        screenWin.classList.remove('cine-playing');
+        o.afterBoard?.();
+      },
+    });
+  } catch (err) {
+    console.warn('[victory] skipped:', err);
+    await whiteOut();
+    plain();
+    return;
+  }
+  // Shaders and textures go to the GPU while the board's takeover still
+  // plays, so the film itself never stalls. A slow device gets 2.5 s at most.
+  await Promise.all([
+    Promise.race([cine.prepare().catch(() => undefined), new Promise((r) => setTimeout(r, 2500))]),
+    whiteOut(),
+  ]);
+  if (!live()) {
+    boardCritical('fade');
+    void cine.close();
+    return;
+  }
+  victory = cine;
+  winHeroEl.innerHTML = '';
+  screenWin.classList.add('cine', 'cine-playing');
+  showOverlay(screenWin);
+  cine.start(screenWin);
+  // The film's first frame is the same white, already on top: the glow can go.
+  window.setTimeout(() => {
+    if (victory === cine) boardCritical('off');
+  }, 120);
+  // Once the layer is opaque the board underneath has nothing to draw for.
+  window.setTimeout(() => {
+    if (victory !== cine) return;
+    renderer?.setSuspended(true);
+    renderer?.endFinale();
+  }, 420);
+}
+
+/** Ends the cinematic (the result was put away): fades it off whatever is
+ *  next and gives its WebGL context back. */
+function dropVictory() {
+  victoryToken++;
+  const cine = victory;
+  victory = null;
+  stopVictorySounds(0.4);
+  boardCritical('off');
+  renderer?.endFinale();
+  renderer?.setSuspended(false);
+  screenWin.classList.remove('cine', 'cine-playing');
+  winHeroEl.innerHTML = '';
+  if (cine) {
+    // Out of the (now hidden) result screen, so its fade is seen.
+    document.body.appendChild(cine.layer);
+    void cine.close();
+  }
+}
+
+new MutationObserver(() => {
+  if (victory && screenWin.classList.contains('hidden')) dropVictory();
+}).observe(screenWin, { attributes: true, attributeFilter: ['class'] });
+
+// Dev builds only: reveal a result without playing a match to the end, for
+// checking the cinematic and the card (stripped from production).
+if (import.meta.env.DEV) {
+  (window as unknown as { __fissileWin?: (id: number) => void }).__fissileWin = (id) => {
+    if (engine) showWin(id);
+  };
+}
+
+// The search, told on top of the falling bomb rather than under it.
+let searchHud: {
+  text: HTMLElement;
+  time: HTMLElement;
+  offer: HTMLElement;
+  bot: HTMLButtonElement;
+  timer: ReturnType<typeof setInterval>;
+} | null = null;
+
+async function startSearchIntro() {
+  const name = GAME_MODES[quickMode].name;
+  const it = await beginIntro({
+    colors: PLAYER_THEMES.slice(0, Math.max(2, quickPlayers)).map((t) => t.base),
+    hold: true,
+    title: `${GAME_MODES[quickMode].fun ? 'Fun' : 'Ranked'} · ${name}`,
+    sub: quickPlayers === 2 ? '1 v 1' : `${quickPlayers}-player free-for-all`,
+  });
+  // Already diving into the match that turned up while this loaded.
+  if (!it || introDiving === it || intro !== it) return;
+  // Cancelled or failed while the scene was loading.
+  if (quickStatusEl.classList.contains('hidden')) {
+    dropIntro();
+    return;
+  }
+  const el = document.createElement('div');
+  el.className = 'mi-search';
+  el.innerHTML = `
+    <div class="mi-search-text"></div>
+    <div class="mi-search-time">00:00</div>
+    <p class="mi-search-offer hidden"></p>
+    <div class="mi-search-actions">
+      <button type="button" class="primary hidden" data-act="bot"></button>
+      <button type="button" data-act="cancel">Cancel</button>
+    </div>`;
+  const q = <T extends HTMLElement>(sel: string) => el.querySelector(sel) as T;
+  q<HTMLButtonElement>('[data-act="cancel"]').addEventListener('click', () => void cancelQuickMatch());
+  const started = Date.now();
+  const time = q<HTMLElement>('.mi-search-time');
+  const timer = setInterval(() => {
+    const s = Math.floor((Date.now() - started) / 1000);
+    time.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }, 250);
+  clearSearchHud();
+  searchHud = { text: q('.mi-search-text'), time, offer: q('.mi-search-offer'), bot: q('[data-act="bot"]'), timer };
+  it.hud.appendChild(el);
+  syncSearchHud();
+}
+
+/**
+ * Tells the relay this player's search bomb has been let go and is falling.
+ *
+ * A matchmade room waits for every player's (server: maybeStartRanked), so
+ * whoever is matched last still sees the bomber drop theirs, and every
+ * player dives into the board at the same moment instead of the newcomer's
+ * dive cutting the drop short. With no bomb to wait for (intros off, or it
+ * failed to load) it says so straight away; the relay never waits long.
+ */
+async function sayReadyWhenFalling(client: NetClient, loading: Promise<void>) {
+  await Promise.race([loading, wait(4000)]);
+  const giveUp = performance.now() + 4000;
+  while (net === client && performance.now() < giveUp) {
+    const it = intro;
+    if (!it || it.phase !== 'drop') break;
+    await wait(80);
+  }
+  if (net === client) client.ready();
+}
+
+/** Mirrors the Online page's search status and bot offer onto the intro. */
+function syncSearchHud() {
+  if (!searchHud) return;
+  searchHud.text.textContent = quickStatusText.textContent;
+  const offering = !quickFallbackEl.classList.contains('hidden');
+  searchHud.offer.classList.toggle('hidden', !offering);
+  searchHud.offer.textContent = quickFallbackMsg.textContent;
+  searchHud.bot.classList.toggle('hidden', !offering);
+  searchHud.bot.textContent = quickFallbackBtn.textContent;
+  searchHud.bot.onclick = () => quickFallbackBtn.click();
+}
+
+function clearSearchHud() {
+  if (!searchHud) return;
+  clearInterval(searchHud.timer);
+  searchHud.text.closest('.mi-search')?.remove();
+  searchHud = null;
+}
+
 /** Returns false if the player left before the renderer chunk finished
  *  loading, in which case nothing was mounted and the caller should stop. */
 async function mountGame(
   newEngine: GameEngine,
   style: OrbStyle,
-  opts: { fromSnapshot?: boolean; daily?: boolean; lesson?: boolean } = {}
+  opts: { fromSnapshot?: boolean; daily?: boolean; lesson?: boolean; keepGeneration?: boolean } = {}
 ): Promise<boolean> {
-  soundGeneration++;
+  // An online match bumps the generation itself, before the intro, so moves
+  // that arrive during the cutscene are queued for this match and not dropped.
+  if (!opts.keepGeneration) soundGeneration++;
   commentator.stop();
   nova.stop();
   winNovaEl.classList.add('hidden');
@@ -2199,6 +3466,10 @@ async function mountGame(
   // Keep the overlay children — only the canvas from the previous game goes.
   boardHost.querySelectorAll('canvas').forEach((c) => c.remove());
   engine = newEngine;
+  aimingPower = null;
+  aimPick = null;
+  freshPower = null;
+  powerSlamEl.classList.remove('go');
   matchTurns = 0;
   matchBestChain = 0;
   matchBestCapture = 0;
@@ -2226,7 +3497,7 @@ async function mountGame(
   renderWinRank();
   telemetry.event('match_start', {
     mode: modeKey,
-    size: boardSizeKey,
+    size: !onlineMode && customBoard && !activeBot && !dailyMode ? 'custom' : boardSizeKey,
     players: newEngine.players.length,
     online: onlineMode,
     // A bot match is neither a human match nor pass-and-play, and lumping it
@@ -2266,6 +3537,10 @@ function exposeDebug() {
 
 async function onCellTapLocal(row: number, col: number) {
   if (!engine || !renderer || animating) return;
+  if (aimingPower) {
+    onAimTap(row, col);
+    return;
+  }
   if (!engine.canPlay(row, col)) return;
   animating = true;
   sfx.unlock();
@@ -2281,6 +3556,7 @@ async function onCellTapLocal(row: number, col: number) {
  */
 function localHoverTest(row: number, col: number): boolean {
   if (!engine || animating || engine.gameOver) return false;
+  if (aimingPower) return engine.canUsePower(aimingPower, row, col);
   const current = engine.currentPlayer().id;
   if (activeBot && current !== 0) return false;
   if (GAME_MODES[modeKey].solo && current === AI_PLAYER_ID) return false;
@@ -2291,12 +3567,17 @@ function localHoverTest(row: number, col: number): boolean {
 function onlineHoverTest(row: number, col: number): boolean {
   if (!engine || animating || engine.gameOver) return false;
   if (engine.currentPlayer().id !== myPlayerId) return false;
+  if (aimingPower) return engine.canUsePower(aimingPower, row, col);
   return engine.canPlay(row, col);
 }
 
 async function onCellTapOnline(row: number, col: number) {
   if (!engine || !renderer || animating || !net) return;
   if (engine.currentPlayer().id !== myPlayerId) return;
+  if (aimingPower) {
+    onAimTap(row, col);
+    return;
+  }
   if (!engine.canPlay(row, col)) return;
   sfx.unlock();
   // The lock is only taken once the move is genuinely on the wire. Taking it
@@ -2306,7 +3587,16 @@ async function onCellTapOnline(row: number, col: number) {
   if (net.sendMove(row, col)) animating = true;
 }
 
-async function applyAndAnimateMove(row: number, col: number): Promise<MoveResult | null> {
+function applyAndAnimateMove(row: number, col: number): Promise<MoveResult | null> {
+  return runTurn(() => engine!.applyMove(row, col));
+}
+
+/** A power, played and shown exactly like a move: it is the turn. */
+function applyAndAnimatePower(power: PowerKey, row?: number, col?: number): Promise<MoveResult | null> {
+  return runTurn(() => (row === undefined || col === undefined ? engine!.usePower(power) : engine!.usePower(power, row, col)));
+}
+
+async function runTurn(apply: () => MoveResult): Promise<MoveResult | null> {
   if (!engine || !renderer) return null;
   // The board is locked from the first orb to the last wave of the cascade,
   // whoever made the move. Callers used to take this lock themselves, and the
@@ -2318,8 +3608,15 @@ async function applyAndAnimateMove(row: number, col: number): Promise<MoveResult
   stopTurnClock();
   commentator.disarmIdle();
   const mover = engine.currentPlayer().id;
-  const result = engine.applyMove(row, col);
+  endAiming();
+  const result = apply();
   const myGeneration = soundGeneration;
+  if (!result.events.length) {
+    // Not a legal power any more (a stale tap): nothing happened.
+    animating = false;
+    renderPills();
+    return null;
+  }
 
   matchTurns++;
   matchBestChain = Math.max(matchBestChain, result.chain);
@@ -2350,18 +3647,25 @@ async function applyAndAnimateMove(row: number, col: number): Promise<MoveResult
     }
   };
 
+  let settleCascade = () => {};
+  if (result.gameOver) winCascade = new Promise<void>((r) => (settleCascade = r));
+
   const playPromise = renderer
     .playEvents(
       result.events,
       (ev: MoveEvent) => {
         if (myGeneration !== soundGeneration) return; // player has left this game
-        if (ev.type === 'place') {
+        // A move that bursts has no landing to hear; the blast is its sound.
+        if (ev.type === 'place' && result.chain === 0) {
           sfx.place(ev.orbs / Math.max(1, engine?.criticalMass(ev.row, ev.col) ?? 4));
           haptics.place();
-        } else if (ev.type === 'explode') {
-          // The wind-up whir plays now; the boom waits for onBlast below, the
-          // instant the board actually detonates.
-          sfx.chargeUp(ev.wave);
+        }
+        if (ev.type === 'usePower') slamPower(ev.power, ev.player);
+        else if (ev.type === 'power') announcePowerEarned(ev.player, ev.power);
+        else if (ev.type === 'skip') {
+          const who = engine?.players.find((p) => p.id === ev.player);
+          sfx.turnSkipped();
+          showBoardToast(`${who?.name ?? 'A player'} loses a turn`, POWERS.timewarp.color);
         }
       },
       (depth, _cells, captured) => {
@@ -2381,6 +3685,7 @@ async function applyAndAnimateMove(row: number, col: number): Promise<MoveResult
     });
 
   await playPromise;
+  settleCascade();
   if (myGeneration !== soundGeneration) return null; // player has left this game
   if (dailyMode) return result;
   if (lessonMode) {
@@ -2390,6 +3695,11 @@ async function applyAndAnimateMove(row: number, col: number): Promise<MoveResult
     animating = false;
     return result;
   }
+
+  // The winning reaction does not stop because the match did: it rolls on from
+  // the very next wave, under the result card.
+  if (result.gameOver && result.winner !== null && finaleGeneration !== myGeneration)
+    startAfterglow(mover, result.chain, myGeneration);
 
   // Safety net: if the board somehow never reported a matching state
   // mid-cascade (shouldn't happen for a real win), show it once everything
@@ -2421,6 +3731,7 @@ async function applyAndAnimateMove(row: number, col: number): Promise<MoveResult
     sfx.turnChange();
     animating = false;
     startTurnClock();
+    showNetClock();
     maybeRunAiTurn();
     if (commentator.active && engine && engine.currentPlayer().id !== AI_PLAYER_ID) commentator.armIdle();
   }
@@ -2456,9 +3767,29 @@ function resultPresentation(winnerId: number) {
       };
     }
     return {
-      eyebrow: `game ${seriesGame} of ${mode.seriesLength} · ${score}`,
+      eyebrow: `game ${seriesGame} · first to ${seriesTarget()} · ${score}`,
       name: winnerName,
       verb: `wins game ${seriesGame}`,
+      action: 'Next game',
+    };
+  }
+
+  if (onlineMode && netSeries) {
+    if (netSeries.champion !== null) {
+      const name = net?.players.find((p) => p.id === netSeries!.champion)?.name ?? winnerName;
+      const won = netSeries.score.find(([id]) => id === netSeries!.champion)?.[1] ?? 0;
+      return {
+        eyebrow: 'tournament over',
+        name,
+        // Short of the target only when everyone else has gone.
+        verb: won >= netSeries.winsNeeded ? 'wins the tournament' : 'wins: everyone else left',
+        action: 'New tournament',
+      };
+    }
+    return {
+      eyebrow: `game ${netSeries.game} · first to ${netSeries.winsNeeded}`,
+      name: winnerName,
+      verb: `wins game ${netSeries.game}`,
       action: 'Next game',
     };
   }
@@ -2472,6 +3803,9 @@ function resultPresentation(winnerId: number) {
 }
 
 function showWin(winnerId: number) {
+  // The blast-and-celebration cinematic, or the card straight over the board.
+  let cine = victoryEnabled();
+  let afterBoard: (() => void) | null = null;
   if (commentator.active) {
     commentator.end();
     const won = winnerId !== AI_PLAYER_ID;
@@ -2486,15 +3820,21 @@ function showWin(winnerId: number) {
     nova.attach(winNovaEl);
     const textEl = winNovaEl.querySelector<HTMLElement>('.nova-text');
     if (textEl) textEl.textContent = '';
-    window.setTimeout(() => void nova.say(won ? 'player_win' : 'cpu_win', { priority: 3, persist: true }), 500);
+    const sayResult = () => void nova.say(won ? 'player_win' : 'cpu_win', { priority: 3, persist: true });
+    // Over a nuclear blast she would not be heard: she speaks once the card is up.
+    if (cine) afterBoard = () => window.setTimeout(sayResult, 400);
+    else window.setTimeout(sayResult, 500);
   } else {
     winNovaEl.classList.add('hidden');
   }
   if (!engine) return;
   stopTurnClock();
   hideChain();
-  sfx.win();
-  haptics.win();
+  // With the cinematic the fanfare waits for the winner to land.
+  if (!cine) {
+    sfx.win();
+    haptics.win();
+  }
   const theme = colorOf(winnerId);
   // The board settles on the winner at the moment the win is revealed, rather
   // than waiting for the rest of the cascade to finish animating.
@@ -2508,6 +3848,19 @@ function showWin(winnerId: number) {
     seriesScore.set(winnerId, (seriesScore.get(winnerId) ?? 0) + 1);
   }
 
+  // The card needs the score that includes this game.
+  applySeries();
+  // Mid-tournament the server starts the next game on its own clock, about
+  // ten seconds on: no time for the blast. The card comes straight up.
+  if (cine && onlineMode && netSeries && netSeries.champion === null) {
+    cine = false;
+    sfx.win();
+    haptics.win();
+    const later = afterBoard;
+    afterBoard = null;
+    if (later) window.setTimeout(later, 500);
+  }
+  lastWinnerId = winnerId;
   const view = resultPresentation(winnerId);
   winEyebrowEl.textContent = view.eyebrow;
   winNameEl.textContent = view.name;
@@ -2536,13 +3889,17 @@ function showWin(winnerId: number) {
   const standings = engine.players
     .map((p) => ({ ...p, orbs: countOrbs(p.id) }))
     .sort((a, b) => (b.id === winnerId ? 1 : 0) - (a.id === winnerId ? 1 : 0) || b.orbs - a.orbs);
+  const faces = playerFaces();
   winLeaderboardEl.innerHTML = standings
     .map((p, i) => {
       const t = colorOf(p.id);
-      const status = p.isAlive ? `${p.orbs}` : 'out';
+      const wins = netSeries?.score.find(([id]) => id === p.id)?.[1];
+      const status =
+        onlineMode && wins !== undefined ? `${wins} ${wins === 1 ? 'win' : 'wins'}` : p.isAlive ? `${p.orbs}` : 'out';
       const teamTag = engine!.isTeamGame ? ` <span class="pteam">${TEAM_NAMES[p.team ?? 0].slice(-1)}</span>` : '';
       return `<div class="leaderboard-row${p.id === winnerId ? ' winner' : ''}">
         <span class="rank">${String(i + 1).padStart(2, '0')}</span>
+        <span class="lb-face" style="--pc:${t.css}">${faces.get(p.id) ?? ''}</span>
         <span class="dot" style="background:${t.css};box-shadow:0 0 7px ${t.css}"></span>
         <span class="name">${escapeHtml(p.name)}${teamTag}</span>
         <span class="score">${status}</span>
@@ -2564,68 +3921,76 @@ function showWin(winnerId: number) {
   });
   matchStartedAt = 0;
 
-  launchTraces(theme.css);
   const generation = soundGeneration;
+  if (cine) {
+    // One step of something longer (a series game, a Survival round) gets the
+    // cut that opens at the detonation; the end of a match gets all of it.
+    const short = isSurvivalStep || (!onlineMode && mode.seriesLength > 1 && !seriesDecided());
+    const keys = playerFaceKeys();
+    const winningTeam = engine.teamOf(winnerId);
+    const winnerIds = engine.isTeamGame
+      ? engine.players.filter((p) => engine!.teamOf(p.id) === winningTeam).map((p) => p.id)
+      : [winnerId];
+    void playVictory({
+      generation,
+      winnerId,
+      short,
+      color: theme.base,
+      css: theme.css,
+      view,
+      winners: winnerIds.map((id) => ({
+        key: keys.get(id) ?? DEFAULT_AVATAR,
+        name: engine!.players.find((p) => p.id === id)?.name ?? '',
+        css: colorOf(id).css,
+      })),
+      afterBoard,
+    });
+    return;
+  }
+  launchTraces(theme.css);
   setTimeout(() => {
     if (generation !== soundGeneration) return;
     showOverlay(screenWin);
-    void runVictoryLap(winnerId, generation);
   }, 450);
 }
 
-/** The board froze the instant the result card appeared, which is the least
- *  celebratory thing a chain-reaction game can do. It keeps reacting instead:
- *  the winner's own cells are pushed over critical, one every second or so,
- *  and allowed to cascade under the card.
- *
- *  It runs on a *copy* of the final position with the game-over flag cleared,
- *  because `canPlay` — correctly — refuses every move once a winner exists.
- *  Every pop is still a real engine move, so the cascade rules stay in one
- *  place, and the live engine keeps the position the match actually ended on
- *  for the result card and the stats to read. */
-async function runVictoryLap(winnerId: number, generation: number) {
-  if (!engine || reducedMotion()) return;
-  const lap = new GameEngine({
+/** The finished game as a separate board, for showing things on. */
+function copyOfGame(): GameEngine | null {
+  if (!engine) return null;
+  const copy = new GameEngine({
     rows: engine.rows,
     cols: engine.cols,
     players: engine.players.map((p) => ({ ...p })),
     kinds: engine.kinds,
   });
-  lap.loadSnapshot(engine.getSnapshot());
-  const seat = lap.players.findIndex((p) => p.id === winnerId);
-  if (seat < 0) return;
-
-  while (generation === soundGeneration) {
-    await wait(VICTORY_LAP_MS);
-    const board = renderer;
-    if (generation !== soundGeneration || !board) return;
-    if (document.hidden) continue;
-
-    lap.gameOver = false;
-    lap.winner = null;
-    lap.currentPlayerIndex = seat;
-    const cell = pickVictoryCell(lap, winnerId);
-    if (!cell) return;
-    await board.playEvents(lap.applyMove(cell.row, cell.col).events).catch(() => {});
-  }
+  copy.loadSnapshot(JSON.parse(JSON.stringify(engine.getSnapshot())));
+  return copy;
 }
 
-/** Prefers a cell one particle short of critical, so most placements actually
- *  pop, but not every time — an unbroken string of explosions under the card
- *  reads as a stuck animation rather than a board still alive. */
-function pickVictoryCell(lap: GameEngine, winnerId: number) {
-  const primed: { row: number; col: number }[] = [];
-  const held: { row: number; col: number }[] = [];
-  for (let r = 0; r < lap.rows; r++) {
-    for (let c = 0; c < lap.cols; c++) {
-      const cell = lap.getCell(r, c);
-      if (cell.owner !== winnerId || cell.orbs <= 0) continue;
-      (cell.orbs >= lap.criticalMass(r, c) - 1 ? primed : held).push({ row: r, col: c });
-    }
-  }
-  const pool = primed.length && (!held.length || Math.random() < 0.7) ? primed : held;
-  if (!pool.length) return null;
-  return pool[Math.floor(Math.random() * pool.length)];
+/** Full waves after the win before the reaction starts to burn out. */
+const AFTERGLOW_WAVES = 8;
+
+/**
+ * Lets the winning cascade run on after the last enemy orb has fallen. The
+ * result is already decided and shown at its own moment (the wave that took
+ * that orb); this is only the reaction finishing as it naturally would. The
+ * chain count stays at what the move really scored.
+ */
+function startAfterglow(mover: number, firstWave: number, generation: number) {
+  const board = copyOfGame();
+  if (!board || !renderer || dailyMode || lessonMode || reducedMotion()) return;
+  const events = board.continueReaction(mover, firstWave, AFTERGLOW_WAVES);
+  if (!events.length) return;
+  // Once it has burned out the board is left still, as the match ended.
+  void renderer
+    .playEvents(events, undefined, undefined, (wave, cells) => {
+      if (generation !== soundGeneration) return;
+      // Quieter wave by wave, under the win fanfare.
+      const k = wave - firstWave;
+      sfx.explode(Math.max(0.2, 0.8 - k * 0.05), wave, cells);
+      if (k < 4) haptics.explode(wave);
+    })
+    .catch(() => {});
 }
 
 /** Thin particle traces settling out of the reaction — the winner's emission
@@ -2653,8 +4018,11 @@ function randomName() {
 
 
 function showOnlineError(message: string) {
+  // A search that failed is over; the error has to be visible, not under the sky.
+  if (searchHud) dropIntro();
   onlineErrorEl.textContent = message;
   onlineErrorEl.classList.remove('hidden');
+  onlineErrorEl.scrollIntoView({ block: 'nearest' });
 }
 function clearOnlineError() {
   onlineErrorEl.classList.add('hidden');
@@ -3035,6 +4403,10 @@ const quickPointsEl = $('quick-points');
 /** The points table for the chosen player count, so a player knows what a
  *  finish is worth before they queue. */
 function renderQuickPoints() {
+  if (GAME_MODES[quickMode].fun) {
+    quickPointsEl.innerHTML = '<span class="pt fun"><b>Fun mode</b>no points won or lost</span>';
+    return;
+  }
   const table = PLACE_POINTS[quickPlayers];
   quickPointsEl.innerHTML =
     table
@@ -3055,6 +4427,7 @@ function setQuickSearching(searching: boolean, text = quickPlayers === 2 ? 'Sear
   quickStatusEl.classList.toggle('hidden', !searching);
   quickStatusText.textContent = text;
   quickMatchBtn.toggleAttribute('disabled', searching);
+  syncSearchHud();
 }
 
 async function startQuickMatch() {
@@ -3064,6 +4437,7 @@ async function startQuickMatch() {
   hideQuickFallback();
   if (net) disconnectNet();
   setQuickSearching(true);
+  const searchIntro = startSearchIntro();
 
   const client = new NetClient();
   wireNetHandlers(client);
@@ -3080,6 +4454,8 @@ async function startQuickMatch() {
     // Ranked rooms are private: the queue is the only way in, so nobody can
     // walk into one from the public list.
     await client.connect(code, nameInput.value.trim() || randomName());
+    // The relay holds the match until every player's bomb is falling.
+    void sayReadyWhenFalling(client, searchIntro);
     if (waiting) {
       // We are the room now. The relay starts it once it has its players.
       lobbyMode = quickMode;
@@ -3100,12 +4476,17 @@ async function startQuickMatch() {
       // about to begin on its own.
       quickMatchPending = true;
       setQuickSearching(true, quickPlayers === 2 ? 'Opponent found — starting…' : 'Joined a group — waiting for the rest…');
+      // The room we were handed can be one whose owner has just gone, in which
+      // case nothing will ever start it: the offer still comes, and a live
+      // opponent starting the match cancels it first.
+      if (quickPlayers === 2) startBotFallbackTimer();
     }
     exposeDebug();
   } catch (err) {
     net = null;
     queuedCode = null;
     setQuickSearching(false);
+    dropIntro();
     // The player pressed a button meaning "give me a game". Leaving them with
     // only an error is a dead end when a playable opponent is right there —
     // whether matchmaking is missing, down, or just unreachable from here.
@@ -3170,6 +4551,7 @@ function startBotFallbackTimer() {
     // The search stays running underneath: the offer is an alternative, not a
     // replacement, and a real opponent arriving still wins.
     quickFallbackEl.classList.remove('hidden');
+    syncSearchHud();
   }, BOT_FALLBACK_MS);
 }
 
@@ -3180,6 +4562,7 @@ async function cancelQuickMatch() {
   queuedCode = null;
   quickMatchPending = false;
   setQuickSearching(false);
+  dropIntro();
 }
 
 quickMatchBtn.addEventListener('click', () => void startQuickMatch());
@@ -3261,13 +4644,22 @@ async function startBotMatch(bot: Bot, opts: { size?: BoardSizeKey; mode?: GameM
     rows: size.rows,
     cols: size.cols,
     players,
-    kinds: layoutForMode(modeKey, size.rows, size.cols, seed),
+    kinds: layoutForMode(modeKey, size.rows, size.cols, seed, 1, GAME_MODES[modeKey].powers === true),
+    ...(GAME_MODES[modeKey].powers ? { powers: { seed } } : {}),
   });
-  if (!(await mountGame(newEngine, orbStyle))) return;
-  renderer!.setCellTapHandler(onCellTapLocal);
-  renderer!.setHoverTest(localHoverTest);
-  renderMatchBanner();
-  showScreen(screenGame);
+  const mounted = await diveInto(
+    { colors: [myTheme.base, botTheme.base], title: GAME_MODES[modeKey].name, sub: versusLine([players[0].name, bot.name]) },
+    async () => {
+      if (!(await mountGame(newEngine, orbStyle))) return false;
+      renderer!.setCellTapHandler(onCellTapLocal);
+      renderer!.setHoverTest(localHoverTest);
+      renderMatchBanner();
+      showScreen(screenGame);
+      return true;
+    }
+  );
+  // The bot waits for the reveal: its first move should not land under the flash.
+  if (!mounted || engine !== newEngine) return;
   if (bot.id.startsWith('cpu-')) startNovaCommentary(Number(bot.id.slice(4)));
   maybeRunAiTurn();
 }
@@ -3286,7 +4678,7 @@ async function refreshRooms() {
     for (const room of rooms) {
       const row = document.createElement('button');
       row.className = 'room-row';
-      const size = BOARD_SIZES[room.boardSize];
+      const size = room.custom ?? BOARD_SIZES[room.boardSize];
       // rows×cols, matching how the board options are labelled everywhere else.
       const sizeLabel = size ? `${size.rows}×${size.cols}` : '';
       row.innerHTML =
@@ -3318,6 +4710,7 @@ $('play-online-btn').addEventListener('click', () => {
 function setBusy(busy: boolean) {
   createRoomBtn.toggleAttribute('disabled', busy);
   joinRoomBtn.toggleAttribute('disabled', busy);
+  joinRoomBtn.textContent = busy ? '…' : 'Join';
 }
 
 createRoomBtn.addEventListener('click', async () => {
@@ -3347,8 +4740,9 @@ async function joinRoomByCode(code: string) {
   sfx.unlock();
   sfx.buttonTap();
   clearOnlineError();
-  if (!code) {
-    showOnlineError('Enter a room code.');
+  code = code.trim().toUpperCase();
+  if (!/^[A-Z0-9]{5}$/.test(code)) {
+    showOnlineError(code ? 'Room codes are 5 letters and numbers.' : 'Enter a room code.');
     return;
   }
   if (net) disconnectNet();
@@ -3372,7 +4766,10 @@ async function joinRoomByCode(code: string) {
   }
 }
 
-joinRoomBtn.addEventListener('click', () => void joinRoomByCode(joinCodeInput.value.trim()));
+joinRoomBtn.addEventListener('click', () => void joinRoomByCode(joinCodeInput.value));
+joinCodeInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !joinRoomBtn.hasAttribute('disabled')) void joinRoomByCode(joinCodeInput.value);
+});
 
 /** Wired before `connect()` rather than after: a client reclaiming a seat gets
  *  its `resume` immediately behind the handshake, and there must be a handler
@@ -3398,9 +4795,10 @@ function wireNetHandlers(client: NetClient) {
     }
     showOnlineError(message);
   };
-  client.onGameStarted = (rows, cols, players, style, mode, seed) =>
-    startOnlineGame(rows, cols, players, style, mode, seed);
+  client.onGameStarted = (rows, cols, players, style, mode, seed, powers) =>
+    startOnlineGame(rows, cols, players, style, mode, seed, powers);
   client.onMove = (row, col) => queueRemoteMove(row, col);
+  client.onPower = (_player, power, row, col) => queueRemotePower(power, row, col);
   client.onResume = (rows, cols, style, mode, snapshot) => {
     void resumeOnlineGame(rows, cols, style, mode, snapshot);
   };
@@ -3418,6 +4816,9 @@ function wireNetHandlers(client: NetClient) {
     roomScore = score;
     renderMatchBanner();
   };
+  client.onSeries = receiveSeries;
+  netSeries = null;
+  pendingSeries = null;
   client.onDisconnect = () => {
     // Reaching here means the whole retry ladder was exhausted, not that a
     // single socket blipped.
@@ -3438,8 +4839,9 @@ function wireNetHandlers(client: NetClient) {
     );
     showScreen(screenOnline);
   };
-  client.onTurnClock = (_player, ms) => {
-    runTurnClock(ms, false);
+  client.onTurnClock = (player, ms) => {
+    netClock = { player, total: ms, deadline: performance.now() + ms };
+    showNetClock();
   };
   client.onStrike = (player, count, limit) => {
     const who = engine?.players.find((p) => p.id === player);
@@ -3628,7 +5030,7 @@ roomCodeBtn.addEventListener('click', async () => {
 
 lobbyStartBtn.addEventListener('click', () => {
   sfx.buttonTap();
-  net?.startGame(lobbyBoardSize, lobbyOrbStyle, lobbyMode, lobbyLandscape);
+  net?.startGame(lobbyBoardSize, lobbyOrbStyle, lobbyMode, false);
 });
 
 $('lobby-back-btn').addEventListener('click', () => {
@@ -3652,11 +5054,12 @@ function renderLobby(players: NetPlayer[], hostId: number) {
     const you = net && p.id === net.myId ? ' · you' : '';
     const crown = p.id === hostId ? '<span class="crown">host</span>' : '';
     row.innerHTML =
-      `<span class="dot" style="background:${theme.css};box-shadow:0 0 7px ${theme.css}"></span>` +
+      `<span class="lobby-face" style="--pc:${theme.css}">${avatarSvg(p.id === net?.myId ? myAvatarKey() : p.avatar || defaultAvatarFor(`name:${p.name}`), 56)}</span>` +
       `<span class="name">${escapeHtml(p.name)}${you}</span>${crown}`;
     lobbyPlayersEl.appendChild(row);
   });
 
+  renderLobbySettings();
   renderColorPicker(players);
 
   const isHost = !!net?.isHost;
@@ -3728,7 +5131,9 @@ function renderColorPicker(players: NetPlayer[]) {
   // would just be silently overwritten.
   const locked = GAME_MODES[lobbyMode].teams;
   lobbyColorPickerEl.classList.toggle('dimmed', locked);
-  PLAYER_THEMES.forEach((theme, idx) => {
+  // The last two colours exist for big rooms; older apps do not have them.
+  const colors = (net?.settings?.maxPlayers ?? 0) > LEGACY_MAX_PLAYERS ? PLAYER_THEMES : PLAYER_THEMES.slice(0, 8);
+  colors.forEach((theme, idx) => {
     const takenBy = players.find((p) => p.connected && p.colorIndex === idx && p.id !== myId);
     const el = document.createElement('div');
     el.className = 'swatch';
@@ -3767,6 +5172,13 @@ function queueRemoteMove(row: number, col: number) {
     .catch((err) => console.error('online move failed to play:', err));
 }
 
+function queueRemotePower(power: PowerKey, row?: number, col?: number) {
+  const generation = soundGeneration;
+  remoteMoves = remoteMoves
+    .then(() => (generation === soundGeneration ? applyAndAnimatePower(power, row, col) : null))
+    .catch((err) => console.error('online power failed to play:', err));
+}
+
 /** A forfeit joins the same queue as moves, so it lands after any cascade the
  *  board is still animating — never in the middle of one. */
 function queueForfeit(playerId: number, reason: 'timeout' | 'left') {
@@ -3797,6 +5209,7 @@ function applyForfeit(playerId: number, reason: 'timeout' | 'left') {
   renderPills();
   syncBoardTurnColor();
   if (result.gameOver && result.winner !== null) showWin(result.winner);
+  else showNetClock();
 }
 
 async function startOnlineGame(
@@ -3805,12 +5218,20 @@ async function startOnlineGame(
   players: PlayerConfig[],
   style: OrbStyle,
   mode: GameModeKey,
-  seed: number
+  seed: number,
+  powers = false
 ) {
   if (!net) return;
+  // Straight from a lobby or a search gets the intro; a rematch, on the board
+  // that just finished, goes straight on.
+  const fresh = screenGame.classList.contains('hidden');
   // A new match starts with an empty move queue, never behind the previous
-  // match's last animation.
-  remoteMoves = Promise.resolve();
+  // match's last animation — and held until its board exists, so a move that
+  // arrives during the intro waits rather than being dropped.
+  soundGeneration++;
+  let boardReady!: () => void;
+  remoteMoves = new Promise<void>((resolve) => (boardReady = resolve));
+  netClock = null;
   stopBotFallbackTimer();
   // A real opponent turned up, so nothing here is a bot match any more.
   activeBot = null;
@@ -3821,20 +5242,51 @@ async function startOnlineGame(
   // leave modeKey pointing at nothing — every HUD read would throw.
   modeKey = GAME_MODES[mode] ? mode : DEFAULT_MODE;
   resetSeries();
+  applySeries();
   // Same generator, same seed as the relay used — so every client is playing
   // on the board the server is validating against.
   const newEngine = new GameEngine({
     rows,
     cols,
     players,
-    kinds: layoutForMode(mode, rows, cols, seed),
+    kinds: layoutForMode(mode, rows, cols, seed, 1, powers),
+    // The relay decides: on only when the mode has powers, the room is not
+    // ranked, and every seat runs a build that can show them.
+    ...(powers ? { powers: { seed } } : {}),
   });
-  if (!(await mountGame(newEngine, style))) return;
-  renderer!.setCellTapHandler(onCellTapOnline);
-  renderer!.setHoverTest(onlineHoverTest);
-  renderMatchBanner();
-  enterOnlineMatchUi();
-  showScreen(screenGame);
+  const mount = async () => {
+    if (!(await mountGame(newEngine, style, { keepGeneration: true }))) return false;
+    renderer!.setCellTapHandler(onCellTapOnline);
+    renderer!.setHoverTest(onlineHoverTest);
+    renderMatchBanner();
+    enterOnlineMatchUi();
+    showScreen(screenGame);
+    // The first turn's clock can land while the board is still being built.
+    showNetClock();
+    return true;
+  };
+  try {
+    if (fresh) {
+      const name = GAME_MODES[modeKey].name;
+      await diveInto(
+        {
+          colors: players.map((p) => p.color),
+          title: rankedMatch ? `${GAME_MODES[modeKey].fun ? 'Fun' : 'Ranked'} · ${name}` : name,
+          sub: versusLine(players.map((p) => p.name)),
+          // A search already has the bomb falling; a room joins it mid-fall,
+          // which keeps the wait before the first turn short.
+          startInFall: true,
+        },
+        mount,
+        // The relay's clock for the first turn is already running.
+        true
+      );
+    } else {
+      await mount();
+    }
+  } finally {
+    boardReady();
+  }
 }
 
 /** Shared setup for entering (or re-entering) an online board: the social
@@ -3874,6 +5326,7 @@ async function resumeOnlineGame(
   renderMatchBanner();
   enterOnlineMatchUi();
   showScreen(screenGame);
+  showNetClock();
 }
 
 function leaveOnlineGame() {
@@ -3881,6 +5334,9 @@ function leaveOnlineGame() {
   onlineMode = false;
   myPlayerId = -1;
   roomScore = new Map();
+  netSeries = null;
+  pendingSeries = null;
+  clearInterval(netSeriesTimer);
 }
 
 // ---------- Join-via-link ----------
@@ -3903,8 +5359,7 @@ function renderHome() {
   homeXpFill.style.transform = `scaleX(${levelProgress(s)})`;
   const profile = account.profile;
   homeNameEl.textContent = profile?.name || callsign || 'Player';
-  const avatarKey = profile?.avatar || (profile ? defaultAvatarFor(profile.id) : 'c1');
-  homeAvatarEl.innerHTML = avatarSvg(avatarKey, 40);
+  homeAvatarEl.innerHTML = avatarSvg(myAvatarKey(), 40);
 
   const today = dayNumber();
   const rec = dailyState.day(today);
@@ -4631,6 +6086,12 @@ $('win-share-btn').addEventListener('click', async () => {
 
 // ---------- Android back button ----------
 onBackButton(() => {
+  if (intro) {
+    // During a search Back cancels it; otherwise it skips to the board.
+    if (searchHud) void cancelQuickMatch();
+    else intro.skip();
+    return true;
+  }
   if (!screenConfirm.classList.contains('hidden')) {
     closeConfirm(false);
     return true;
@@ -4762,6 +6223,7 @@ function renderGraphicsSettings() {
   markSegment(gfxParticleGroup, 'gfxParticles', d.particles);
   markSegment(gfxFpsGroup, 'gfxFps', String(s.fps));
   markSegment(gfxShowFpsGroup, 'gfxShowfps', s.showFps ? '1' : '0');
+  gfxCellColorEl.checked = s.cellColor;
 
   const gpu = gpuName();
   $('gfx-gpu').textContent = gpu ? `GPU · ${gpu}` : '';
@@ -4800,6 +6262,12 @@ onSegmentPick(gfxFpsGroup, (el) => {
   setGraphics({ fps: Number(el.dataset.gfxFps) as FpsCap });
   renderGraphicsSettings();
 });
+const gfxCellColorEl = $<HTMLInputElement>('gfx-cellcolor');
+gfxCellColorEl.addEventListener('change', () => {
+  sfx.buttonTap();
+  setGraphics({ cellColor: gfxCellColorEl.checked });
+});
+
 onSegmentPick(gfxShowFpsGroup, (el) => {
   setGraphics({ showFps: el.dataset.gfxShowfps === '1' });
   renderGraphicsSettings();
@@ -4882,15 +6350,39 @@ function placeTabIndicator(animate: boolean, index = indicatorIndex) {
   const bar = tabbarEl.getBoundingClientRect();
   if (!active || bar.width === 0) return;
   const r = active.getBoundingClientRect();
-  const inset = 4;
+  const count = tabbarEl.querySelectorAll('.tab').length;
   tabbarEl.classList.toggle('flow-fwd', index > indicatorIndex);
   tabbarEl.classList.toggle('flow-back', index < indicatorIndex);
   tabbarEl.classList.toggle('flow-snap', !animate);
-  const set = (k: string, v: number) => tabbarEl.style.setProperty(k, `${Math.round(v)}px`);
-  set('--ind-l', r.left - bar.left + inset);
-  set('--ind-r', bar.right - r.right + inset);
-  set('--ind-t', r.top - bar.top + inset);
-  set('--ind-b', bar.bottom - r.bottom + inset);
+  // Concentric with the bar: wherever the highlight meets the bar's edge it
+  // keeps the same gap (GAP from the outer edge, border included), so its
+  // rounded ends run parallel to the bar's (radius = bar radius − GAP).
+  // Between neighbouring tabs it keeps a small gap of its own.
+  const GAP = 5;
+  const SEP = 2;
+  const vertical = bar.height > bar.width;
+  const first = index === 0;
+  const last = index === count - 1;
+  let x0: number, x1: number, y0: number, y1: number;
+  if (vertical) {
+    x0 = bar.left + GAP;
+    x1 = bar.right - GAP;
+    y0 = first ? bar.top + GAP : r.top + SEP;
+    y1 = last ? bar.bottom - GAP : r.bottom - SEP;
+  } else {
+    y0 = bar.top + GAP;
+    y1 = bar.bottom - GAP;
+    x0 = first ? bar.left + GAP : r.left + SEP;
+    x1 = last ? bar.right - GAP : r.right - SEP;
+  }
+  // Positions are from the padding box, inside the border.
+  const bw = tabbarEl.clientLeft;
+  const bh = tabbarEl.clientTop;
+  const set = (k: string, v: number) => tabbarEl.style.setProperty(k, `${Math.round(v * 2) / 2}px`);
+  set('--ind-l', x0 - bar.left - bw);
+  set('--ind-r', bar.right - x1 - bw);
+  set('--ind-t', y0 - bar.top - bh);
+  set('--ind-b', bar.bottom - y1 - bh);
   if (!animate) {
     void tabbarEl.offsetWidth; // commit the snapped position before re-enabling motion
     tabbarEl.classList.remove('flow-snap');

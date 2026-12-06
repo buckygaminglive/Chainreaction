@@ -41,7 +41,7 @@ export function modePreview(
   round = 1
 ): ModePreview {
   const spec = GAME_MODES[mode];
-  const kinds = layoutForMode(mode, rows, cols, SAMPLE_SEED, round);
+  const kinds = layoutForMode(mode, rows, cols, SAMPLE_SEED, round, spec.powers === true);
 
   const w = cols * PITCH - GAP;
   const h = rows * PITCH - GAP;
@@ -109,7 +109,7 @@ export function modePreview(
 function captionFor(mode: GameModeKey, round: number): string {
   switch (mode) {
     case 'chaos':
-      return 'sample lattice — re-rolled every match';
+      return 'a plain lattice · chains of 5 earn powers';
     case 'power':
       return 'catalysts ring the centre · dampers hold the corners';
     case 'survival':

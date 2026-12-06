@@ -113,8 +113,8 @@ src/
 
   main.ts         Screen state machine (title → lobby → game → win) and the
                   glue between input, the engine, and the renderer. Also
-                  owns attract mode and the victory lap — both of which are
-                  the same engine and renderer, driven by nobody.
+                  owns attract mode — the same engine and renderer, driven by
+                  nobody.
 
 server/
   GameRoom.ts     One Durable Object per room code. Runs the same GameEngine
@@ -175,20 +175,18 @@ neighbours. The logo demonstrates the mechanic. Previously the screen showed a
 dot with two expanding rings while the actual brand mark sat unused in
 `favicon.svg`.
 
-### The victory lap
+### The winning reaction
 
-The board used to freeze the instant the result card appeared, which is the
-least celebratory thing a chain-reaction game can do. It keeps reacting instead:
-the winner's own cells are pushed over critical roughly once a second and
-allowed to cascade under the card.
+The rules stop a cascade the moment one side owns every orb, because nothing
+after that can matter and a full board would never settle. Stopping dead is a
+poor reward for the winning move, so the same reaction carries on from the next
+wave under the result card, then burns out as each blast starts losing orbs.
+After that the board stays still.
 
-It runs on a **copy** of the final position with the game-over flag cleared,
-because `canPlay` — correctly — refuses every move once a winner exists. Every
-pop is still a real engine move on that copy, so the cascade rules stay in one
-place, and the live engine keeps the exact position the match ended on for the
-result card and the statistics to read. It prefers cells one particle short of
-critical so most placements actually pop, but not every time: an unbroken string
-of explosions reads as a stuck animation rather than a board still alive.
+It runs on a **copy** of the final position (`GameEngine.continueReaction`), so
+the live engine keeps the exact position the match ended on for the result card
+and the statistics to read. The result is shown on the wave that takes the last
+enemy orb, not when the reaction ends.
 
 The result itself is typeset in two parts — who it was, then what they did —
 because a single run-on line in the UI font read as a dialog label rather than a
@@ -545,6 +543,46 @@ Difficulty narrows how far down the ranked list it will pick rather than
 degrading the evaluation — a weak opponent that evaluates badly plays
 *strangely*, which reads as broken rather than as easy.
 
+### Powers (Chaos)
+
+Chaos with powers is played on a classic board: no dead sites, catalysts or
+dampers; the powers are the chaos. The scattered lattice is kept only for a
+Chaos match without powers (an older app or relay in the room), so the relay
+and every client always build the same board (`layoutForMode(..., powers)`).
+
+A chain of 5 or more (`POWER_CHAIN`) earns the mover a random power, up to two
+held at once. Using one replaces your move and counts as the turn. All rules
+live in `GameEngine` (`usePower`, `canUsePower`, `powerTargets`) and the data in
+`game/powers.ts`, so the relay and every client resolve a power identically.
+
+| Power | Target | Effect |
+| --- | --- | --- |
+| Bomb | your cell | Fills it to critical mass and sets it off now |
+| Surge | any cell | +1 on each of your cells in the 3×3 around it |
+| Steal | enemy cell | Takes a cell that is not about to burst |
+| Black Hole | any cell | Wipes every orb in the 3×3 around it |
+| Freeze | enemy cell | Its owner cannot play it for their next 2 turns |
+| Shield | your cell | Enemy blasts into it are absorbed for 2 full rounds |
+| Time Warp | none | The next player loses their turn |
+
+**Deterministic draws.** Which power a chain earns comes from the match seed
+and the turn number (`mulberry32`), never `Math.random`, so every machine draws
+the same card. Held cards, freezes, shields and pending skips are part of the
+engine snapshot, so a resumed or hibernated room keeps them.
+
+**Online.** A power travels as `{ type: 'power', power, row?, col? }` and is
+validated on the relay like a move. Powers are switched on per match by the
+relay (`gameStarted.powers`) only when the mode has them, the room is not
+ranked, and every seat sends `CLIENT_VERSION` 3 or later: an older app would
+see orbs vanish with no idea why. Ranked always plays without them.
+
+**On screen.** Cards sit in their own fixed strip under the board, so aiming
+never covers a cell or changes the board's size mid-game. Tapping a card shows
+every valid target; tap a target to preview it (the 3×3 for area powers) and
+tap it again, or press Use, to fire. The computer opponent tries each held
+power on every valid target on a copy of the board, and only spends one when it
+clearly beats its best ordinary move.
+
 ### Disconnect recovery
 
 A player who drops mid-match keeps their seat and comes back to the board.
@@ -581,9 +619,8 @@ relay validates them like any other match. The relay generates the lattice
 stays a bare `{row, col}` per move and the host can't re-roll until they like
 the board.
 
-Tournament and Survival are local-only. Tournament needs series state the room
-doesn't persist, and Survival's AI has no opponent to be. Blitz was here too
-until the room alarm gave the relay a clock of its own to keep.
+Survival is local-only: its AI has no opponent to be. Blitz and Tournament were
+here too, until the relay kept a turn clock and a series score of its own.
 
 ### On "carefully balanced"
 
@@ -597,8 +634,6 @@ needs real games.
 
 ## Known follow-ups
 
-- Tournament online — the relay would need to hold series score across
-  restarts.
 - The Survival AI is 1-ply. It plays a sound game but can be baited by a
   position that looks good one move out and collapses two moves later.
 - Guest accounts cannot be linked or recovered. Clearing storage loses the

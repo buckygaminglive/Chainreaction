@@ -143,11 +143,15 @@ export function layoutForMode(
   rows: number,
   cols: number,
   seed: number,
-  round = 1
+  round = 1,
+  powers = false
 ): CellKindGrid {
   switch (mode) {
     case 'chaos':
-      return chaosLayout(rows, cols, seed);
+      // With powers on, Chaos is a classic board: the powers are the chaos.
+      // The scattered lattice stays for a match without them (an older app or
+      // relay in the room), so both ends always build the same board.
+      return powers ? blankGrid(rows, cols) : chaosLayout(rows, cols, seed);
     case 'power':
       return powerCellLayout(rows, cols);
     case 'survival':

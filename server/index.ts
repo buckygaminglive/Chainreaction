@@ -145,8 +145,9 @@ function corsHeaders(): HeadersInit {
 function sanitizeRanked(body: unknown): { mode: GameModeKey; boardSize: BoardSizeKey | 'auto'; players: number } {
   const raw = (body ?? {}) as { mode?: string; boardSize?: string; players?: unknown };
   const spec = raw.mode ? GAME_MODES[raw.mode as GameModeKey] : undefined;
-  // Ranked is free-for-all: Team Battle has no single finishing order.
-  const mode = (spec?.online && !spec.teams ? raw.mode : 'classic') as GameModeKey;
+  // Ranked is one free-for-all game: Team Battle has no single finishing order,
+  // and a Tournament is many games.
+  const mode = (spec?.online && !spec.teams && spec.seriesLength === 1 ? raw.mode : 'classic') as GameModeKey;
   const boardSize =
     raw.boardSize === 'auto' || BOARD_SIZES.includes(raw.boardSize as BoardSizeKey)
       ? (raw.boardSize as BoardSizeKey | 'auto')
@@ -183,8 +184,15 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/api/create' && request.method === 'POST') {
     const wait = await allowFast(env, request, 'create');
     if (wait) return tooMany(wait);
-    const code = generateRoomCode();
-    return Response.json({ code }, { headers: corsHeaders() });
+    // A room exists from here on, and only from here (or the matchmaker):
+    // connecting to a code nobody opened is refused. A code already in use is
+    // refused too, so two hosts can never be handed the same room.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = generateRoomCode();
+      const res = await env.GAME_ROOM.getByName(code).fetch('https://room/open', { method: 'POST' });
+      if (res.ok) return Response.json({ code }, { headers: corsHeaders() });
+    }
+    throw new Error('no free room code');
   }
 
   // Quick match brokers a room code and nothing else: the caller then joins

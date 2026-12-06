@@ -1,13 +1,3 @@
-/** How long an exploding cell winds up (straining, spinning) before it
- *  actually blasts, on the first wave of a cascade. Kept short — a quick snap,
- *  not a charge-up hold — so a chain reads as one continuous cascade rather
- *  than a series of "wait...blast" beats.
- *
- *  Lives in its own module, away from ThreeRenderer, so callers that only need
- *  the timing (sound, haptics) can import it without dragging the whole
- *  Three.js bundle onto the initial page load. */
-export const EXPLOSION_SPIN_UP_MS = 70;
-
 /**
  * How much faster wave `wave` (0-based) of a cascade plays than the first.
  *

@@ -117,21 +117,22 @@ const ARTS: Record<string, () => string> = {
 
   chaos: () => {
     const A = MODE_ACCENTS.chaos;
-    // Point-symmetric scatter, the way the real generator places specials.
-    const voids = new Set(['2,1', '8,5', '4,4', '6,2', '1,5', '9,1', '0,3', '10,3']);
-    const cats = new Set(['3,2', '7,4', '5,0', '5,6']);
-    const damps = new Set(['1,2', '9,4', '7,1', '3,5']);
-    const ground = lattice((c, r) => {
-      const k = `${c},${r}`;
-      if (voids.has(k)) return { fill: VOID };
-      if (cats.has(k)) return { fill: mix('#ffca7a', '#131920', 0.86), stroke: '#ffca7a' };
-      if (damps.has(k)) return { fill: mix('#5f708a', '#131920', 0.7), stroke: '#5f708a' };
-      return null;
-    });
+    // A plain board; the chaos is the powers going off on it.
+    const badge = (x: number, y: number, hue: string, glyph: string) =>
+      `<g transform="translate(${x} ${y})">` +
+      `<rect x="-15" y="-15" width="30" height="30" rx="8" fill="${mix(hue, '#0b0e13', 0.78)}" stroke="${hue}" stroke-width="1.6"/>` +
+      `<g fill="none" stroke="${hue}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${glyph}</g></g>`;
+    const bomb = '<circle cx="-1" cy="2" r="7"/><path d="M4 -3l4 -4M8 -9l2 -2"/>';
+    const snow = '<path d="M0 -9v18M-8 -4.5l16 9M-8 4.5l16 -9"/>';
+    const hole = '<circle r="8"/><circle r="3"/>';
+    const bolt = '<path d="M2 -9l-7 10h6l-2 8l7 -10h-6z"/>';
     return (
-      `<g transform="rotate(-9 160 100) translate(0 2)">${ground}` +
+      `<g transform="rotate(-9 160 100) translate(0 2)">${lattice()}` +
       orb(cx(3), cy(2), 8, A) + orb(cx(7), cy(4), 8, CYAN) + orb(cx(5), cy(3), 9, A) +
       orb(cx(8), cy(2), 8, RED) + orb(cx(2), cy(4), 8, CYAN) + orb(cx(6), cy(5), 8, A) +
+      `<circle cx="${cx(5)}" cy="${cy(3)}" r="40" fill="none" stroke="${A}" stroke-width="1.2" opacity="0.35" stroke-dasharray="3 5"/>` +
+      badge(cx(2), cy(1), '#ff6a2b', bomb) + badge(cx(8), cy(5), '#9ff0ff', snow) +
+      badge(cx(9), cy(1), '#8d7bff', hole) + badge(cx(1), cy(5), '#ffd23a', bolt) +
       `</g>`
     );
   },

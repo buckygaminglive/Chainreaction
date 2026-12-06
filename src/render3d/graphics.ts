@@ -29,6 +29,10 @@ export interface GraphicsSettings {
   showFps: boolean;
   /** The tier Auto settled on for this device, once measured. */
   autoTier: QualityTier | null;
+  /** Tint a held cell (and the glow under it) in its owner's colour. Off
+   *  leaves every cell graphite and the colour only in the orbs. A look
+   *  preference rather than a quality control, so no preset changes it. */
+  cellColor: boolean;
 }
 
 const KEY = 'fissile.graphics.v1';
@@ -39,6 +43,7 @@ export const DEFAULT_GRAPHICS: GraphicsSettings = {
   fps: 60,
   showFps: false,
   autoTier: null,
+  cellColor: true,
 };
 
 const RESOLUTIONS = [0.5, 0.75, 1];
@@ -71,6 +76,7 @@ export function sanitizeGraphics(raw: unknown): GraphicsSettings {
     },
     fps: pick(Number(r.fps) as FpsCap, [30, 60, 0] as const, DEFAULT_GRAPHICS.fps),
     showFps: r.showFps === true,
+    cellColor: r.cellColor !== false,
     autoTier: r.autoTier === null ? null : pick(r.autoTier, TIER_ORDER, null as unknown as QualityTier) ?? null,
   };
 }

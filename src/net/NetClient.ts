@@ -1,7 +1,19 @@
 import { account } from './account';
+import { defaultAvatarFor } from '../render/avatar';
 import type { EngineSnapshot, PlayerConfig } from '../game/types';
 import type { GameModeKey } from '../game/modes';
-import type { BoardSizeKey, ClientMsg, NetPlayer, OrbStyleKey, PublicRoom, ServerMsg } from './protocol';
+import type { PowerKey } from '../game/powers';
+import {
+  CLIENT_VERSION,
+  type BoardSizeKey,
+  type ClientMsg,
+  type LobbySettings,
+  type NetPlayer,
+  type OrbStyleKey,
+  type PublicRoom,
+  type SeriesState,
+  type ServerMsg,
+} from './protocol';
 import { RELAY_BASE } from './relay';
 // How often the socket's own state is inspected. Purely local, so it can be
 // frequent — this is what makes a dropped connection visible to the player
@@ -66,6 +78,10 @@ function clearToken(code: string) {
   }
 }
 
+/** The relay answered and said no (no such room, full, already started), so
+ *  trying again would only get the same answer. */
+class JoinRefused extends Error {}
+
 export class NetClient {
   private ws: WebSocket | null = null;
   private name = '';
@@ -85,6 +101,9 @@ export class NetClient {
   myId = -1;
   hostId = -1;
   players: NetPlayer[] = [];
+  /** How the room is set up. Null until the relay says (an older one never
+   *  does). */
+  settings: LobbySettings | null = null;
 
   onPlayers: (players: NetPlayer[], hostId: number, isPublic?: boolean) => void = () => {};
   onGameStarted: (
@@ -93,9 +112,11 @@ export class NetClient {
     players: PlayerConfig[],
     orbStyle: OrbStyleKey,
     mode: GameModeKey,
-    seed: number
+    seed: number,
+    powers: boolean
   ) => void = () => {};
   onMove: (row: number, col: number) => void = () => {};
+  onPower: (player: number, power: PowerKey, row?: number, col?: number) => void = () => {};
   /** A timed mode's clock, kept by the relay. `ms` is time remaining from the
    *  moment the message arrives, so the countdown starts on receipt rather
    *  than being read against a clock this device may have set wrong. */
@@ -120,6 +141,7 @@ export class NetClient {
   onSay: (from: number, text: string) => void = () => {};
   onRematch: (votes: number[], needed: number) => void = () => {};
   onRoomScore: (score: Map<number, number>) => void = () => {};
+  onSeries: (series: SeriesState) => void = () => {};
   onError: (message: string) => void = () => {};
   onDisconnect: () => void = () => {};
   /** Fired while silently retrying after an unexpected drop, in the lobby or
@@ -208,7 +230,7 @@ export class NetClient {
   private open(isReconnect: boolean): Promise<void> {
     return new Promise((resolve, reject) => {
       const base = RELAY_BASE.replace(/^http/, 'ws');
-      const params = new URLSearchParams({ name: this.name });
+      const params = new URLSearchParams({ name: this.name, v: String(CLIENT_VERSION) });
       if (this.token) params.set('token', this.token);
       // A quick-match room advertises itself, so someone browsing the list can
       // fill it too rather than everyone waiting on the queue alone.
@@ -266,7 +288,8 @@ export class NetClient {
         const creds = account.credentials;
         if (creds) {
           try {
-            ws.send(JSON.stringify({ type: 'auth', id: creds.id, secret: creds.secret }));
+            const avatar = account.profile?.avatar || defaultAvatarFor(creds.id);
+            ws.send(JSON.stringify({ type: 'auth', id: creds.id, secret: creds.secret, avatar }));
           } catch {
             // A socket that died between open and here is handled by the
             // reconnect ladder; an unranked match is better than a failed one.
@@ -277,6 +300,15 @@ export class NetClient {
 
       ws.onmessage = (ev) => {
         const msg: ServerMsg = JSON.parse(ev.data);
+        if (!welcomed && msg.type === 'error' && msg.refused) {
+          this.stopHeartbeat();
+          // The seat this token was for went with the room.
+          if (msg.refused === 'no-room') clearToken(this.roomCode);
+          downHandled = true;
+          settled = true;
+          reject(new JoinRefused(msg.message));
+          return;
+        }
         this.handleMessage(msg);
         if (!settled && msg.type === 'welcome') {
           settled = true;
@@ -308,8 +340,9 @@ export class NetClient {
     this.onReconnecting(this.reconnectAttempt, RECONNECT_DELAYS_MS.length);
     setTimeout(() => {
       if (this.intentionalClose) return;
-      this.open(true).catch(() => {
-        this.tryReconnect();
+      this.open(true).catch((err) => {
+        if (err instanceof JoinRefused) this.onDisconnect();
+        else this.tryReconnect();
       });
     }, delay);
   }
@@ -383,6 +416,7 @@ export class NetClient {
       case 'players':
         this.players = msg.players;
         this.hostId = msg.hostId;
+        if (msg.settings) this.settings = msg.settings;
         this.onPlayers(this.players, this.hostId, msg.isPublic);
         break;
       case 'gameStarted':
@@ -390,7 +424,7 @@ export class NetClient {
         // Defaulted here rather than at the call site so every consumer sees a
         // real mode. An older relay sends neither field, and Classic with a
         // plain lattice is exactly what such a relay is actually running.
-        this.onGameStarted(msg.rows, msg.cols, msg.players, msg.orbStyle, msg.mode ?? 'classic', msg.seed ?? 0);
+        this.onGameStarted(msg.rows, msg.cols, msg.players, msg.orbStyle, msg.mode ?? 'classic', msg.seed ?? 0, msg.powers === true);
         break;
       case 'taunt':
         this.onTaunt(msg.from, msg.emoji);
@@ -407,8 +441,14 @@ export class NetClient {
       case 'roomScore':
         this.onRoomScore(new Map(msg.score));
         break;
+      case 'series':
+        this.onSeries(msg);
+        break;
       case 'move':
         this.onMove(msg.row, msg.col);
+        break;
+      case 'power':
+        this.onPower(msg.player, msg.power, msg.row, msg.col);
         break;
       case 'turnClock':
         this.onTurnClock(msg.player, msg.ms, msg.strikes ?? 0);
@@ -456,8 +496,17 @@ export class NetClient {
     return this.send({ type: 'move', row, col });
   }
 
+  sendPower(power: PowerKey, row?: number, col?: number): boolean {
+    return this.send(row === undefined || col === undefined ? { type: 'power', power } : { type: 'power', power, row, col });
+  }
+
   pickColor(colorIndex: number) {
     this.send({ type: 'pickColor', colorIndex });
+  }
+
+  /** Matchmade rooms: this player's search bomb is falling (see protocol). */
+  ready() {
+    this.send({ type: 'ready' });
   }
 
   /** Host-only. Keeps the relay's idea of the lobby (and therefore the public
@@ -467,6 +516,10 @@ export class NetClient {
     mode?: GameModeKey;
     boardSize?: BoardSizeKey;
     landscape?: boolean;
+    custom?: { rows: number; cols: number } | null;
+    maxPlayers?: number;
+    turnSeconds?: number;
+    winsNeeded?: number;
   }) {
     this.send({ type: 'setLobby', ...settings });
   }

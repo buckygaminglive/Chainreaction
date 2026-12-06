@@ -1,0 +1,5 @@
+FISSILE 3.0.1
+• Winning moves go out with a bang: the board floods with orbs, chain reactions tear across it and everything glows white before the victory film
+• Chaos is back online with powers, as a Fun mode: matched like ranked, but your rank never moves
+• Online matches wait for both bombs to drop, so you and your opponent dive in together
+• Fixes for online rooms

@@ -115,20 +115,21 @@
             <i data-icon="chevron-right" class="cta-go"></i>
           </button>
 
+          <button id="play-btn" class="cta-btn cta-alt" aria-haspopup="dialog">
+            <span class="cta-icon"><i data-icon="users"></i></span>
+            <span class="cta-text">
+              <span class="cta-title">Pass and play</span>
+              <span class="cta-sub">2–10 players on one device</span>
+            </span>
+            <i data-icon="chevron-right" class="cta-go"></i>
+          </button>
+
           <div class="list-group">
             <button id="cpu-btn" class="list-row">
               <span class="row-icon"><i data-icon="bot"></i></span>
               <span class="row-text">
                 <span class="row-title">Play vs computer</span>
                 <span id="cpu-sub" class="row-sub">Normal</span>
-              </span>
-              <i data-icon="chevron-right" class="row-go"></i>
-            </button>
-            <button id="play-btn" class="list-row" aria-haspopup="dialog">
-              <span class="row-icon"><i data-icon="users"></i></span>
-              <span class="row-text">
-                <span class="row-title">Pass and play</span>
-                <span class="row-sub">2–6 players on one phone</span>
               </span>
               <i data-icon="chevron-right" class="row-go"></i>
             </button>
@@ -333,11 +334,11 @@
         <div class="howto-card settings-card" role="dialog" aria-label="Settings">
           <h2>Settings</h2>
           <nav class="settings-tabs" role="tablist" aria-label="Settings sections">
-            <button class="settings-tab" role="tab" data-settings-tab="sound" aria-controls="settings-pane-sound"><span class="st-ico" aria-hidden="true">🔊</span><span>Sound</span></button>
-            <button class="settings-tab" role="tab" data-settings-tab="graphics" aria-controls="settings-pane-graphics"><span class="st-ico" aria-hidden="true">✨</span><span>Graphics</span></button>
-            <button class="settings-tab" role="tab" data-settings-tab="nova" aria-controls="settings-pane-nova"><span class="st-ico" aria-hidden="true">🎙️</span><span>Nova</span></button>
-            <button class="settings-tab" role="tab" data-settings-tab="chat" aria-controls="settings-pane-chat"><span class="st-ico" aria-hidden="true">💬</span><span>Chat</span></button>
-            <button class="settings-tab" role="tab" data-settings-tab="general" aria-controls="settings-pane-general"><span class="st-ico" aria-hidden="true">⚙️</span><span>General</span></button>
+            <button class="settings-tab" role="tab" data-settings-tab="sound" aria-controls="settings-pane-sound"><i data-icon="volume-2" class="st-ico"></i><span>Sound</span></button>
+            <button class="settings-tab" role="tab" data-settings-tab="graphics" aria-controls="settings-pane-graphics"><i data-icon="monitor-cog" class="st-ico"></i><span>Graphics</span></button>
+            <button class="settings-tab" role="tab" data-settings-tab="nova" aria-controls="settings-pane-nova"><i data-icon="mic" class="st-ico"></i><span>Nova</span></button>
+            <button class="settings-tab" role="tab" data-settings-tab="chat" aria-controls="settings-pane-chat"><i data-icon="message-square" class="st-ico"></i><span>Chat</span></button>
+            <button class="settings-tab" role="tab" data-settings-tab="general" aria-controls="settings-pane-general"><i data-icon="sliders-horizontal" class="st-ico"></i><span>General</span></button>
           </nav>
           <div class="settings-panes">
           <div id="settings-pane-sound" class="settings-pane" role="tabpanel" data-settings-pane="sound">
@@ -365,6 +366,20 @@
           <div id="settings-pane-graphics" class="settings-pane" role="tabpanel" data-settings-pane="graphics">
           <h3 class="section-label">Graphics</h3>
           <div class="panel gfx-panel">
+            <div class="field">
+              <label class="sound-row settings-switch"><span class="sound-ico"><i data-icon="paint-bucket"></i></span><span class="sound-name">Cell colour<small class="sound-sub">Tint a held cell in its owner's colour</small></span><input id="gfx-cellcolor" type="checkbox" class="switch" /></label>
+            </div>
+
+            <div class="field">
+              <div class="field-label">Board direction</div>
+              <div id="board-dir-group" class="segmented">
+                <button class="segment" data-orient="auto">Auto</button>
+                <button class="segment" data-orient="portrait">Tall</button>
+                <button class="segment" data-orient="landscape">Wide</button>
+              </div>
+              <p class="field-note">Works in the middle of a match. Auto turns the board to suit the screen.</p>
+            </div>
+
             <div class="field">
               <div class="field-label">Quality <span id="gfx-gpu" class="field-unit"></span></div>
               <div id="gfx-preset-group" class="segmented seg-5">
@@ -507,6 +522,15 @@
             </div>
 
             <div class="field">
+              <div class="field-label">Cinematics</div>
+              <div id="intro-group" class="segmented">
+                <button class="segment active" data-intro="1">On</button>
+                <button class="segment" data-intro="0">Off</button>
+              </div>
+              <p class="field-note">The bomb drop before a match and the blast after a win. Tap Skip to jump ahead. Off while Motion is Reduced.</p>
+            </div>
+
+            <div class="field">
               <div class="field-label">Diagnostics <span class="field-unit">anonymous</span></div>
               <div id="telemetry-group" class="segmented">
                 <button class="segment active" data-telemetry="1">On</button>
@@ -566,16 +590,38 @@
 
             <div class="field">
               <div class="field-label">Lattice <span class="field-unit">board</span></div>
-              <div id="board-size-group" class="segmented">
+              <div id="board-size-group" class="segmented seg-4">
                 <button class="segment" data-size="small">9×5</button>
                 <button class="segment active" data-size="medium">11×6</button>
                 <button class="segment" data-size="large">13×7</button>
+                <button class="segment" data-size="custom">Custom</button>
               </div>
-              <div id="orientation-group" class="segmented" style="margin-top:8px">
-                <button class="segment active" data-orient="portrait">Tall</button>
+              <div id="orientation-group" class="segmented" style="margin-top:8px" aria-label="Board direction">
+                <button class="segment active" data-orient="auto">Auto</button>
+                <button class="segment" data-orient="portrait">Tall</button>
                 <button class="segment" data-orient="landscape">Wide</button>
               </div>
-              <p class="field-note">Wide turns the lattice on its side — the same board, shaped for a monitor instead of a phone.</p>
+              <p class="field-note">Auto turns the board to suit the screen, even mid-match. Tall and Wide keep it that way round.</p>
+              <div id="custom-board" class="custom-board hidden">
+                <div class="custom-dim">
+                  <span class="custom-dim-label">Rows</span>
+                  <div class="stepper">
+                    <button class="stepper-btn" data-dim="rows" data-step="-1" aria-label="Fewer rows">−</button>
+                    <div id="custom-rows" class="stepper-value">11</div>
+                    <button class="stepper-btn" data-dim="rows" data-step="1" aria-label="More rows">+</button>
+                  </div>
+                </div>
+                <div class="custom-dim">
+                  <span class="custom-dim-label">Columns</span>
+                  <div class="stepper">
+                    <button class="stepper-btn" data-dim="cols" data-step="-1" aria-label="Fewer columns">−</button>
+                    <div id="custom-cols" class="stepper-value">6</div>
+                    <button class="stepper-btn" data-dim="cols" data-step="1" aria-label="More columns">+</button>
+                  </div>
+                </div>
+                <button id="custom-fit" type="button" class="ghost-btn small-btn custom-fit">Fit to screen</button>
+                <p id="custom-note" class="field-note"></p>
+              </div>
             </div>
 
 
@@ -628,6 +674,7 @@
                 <input id="join-code-input" class="text-input code-input" maxlength="5" placeholder="CODE" autocapitalize="characters" autocomplete="off" />
                 <button id="join-room-btn" class="ghost-btn small-btn">Join</button>
               </div>
+              <div id="online-error" class="online-error hidden" role="alert"></div>
               <p class="field-note">Private rooms never appear in a public list and never affect anyone's rank points.</p>
             </div>
           </section>
@@ -638,7 +685,6 @@
               <div id="rooms-list" class="rooms-list"></div>
             </div>
           </section>
-          <div id="online-error" class="online-error span-2 hidden"></div>
         </div>
       </section>
 
@@ -734,12 +780,20 @@
 
           <div class="panel">
             <div class="field">
-              <div class="field-label">Participants</div>
+              <div class="field-label">Players <span id="lobby-count" class="field-unit"></span></div>
               <div id="lobby-players" class="lobby-players"></div>
             </div>
 
+            <div class="field" id="lobby-summary-field">
+              <div class="field-label">This match</div>
+              <div class="preview-row">
+                <div id="lobby-preview" class="mode-preview"></div>
+                <div class="preview-side"><p id="lobby-summary" class="preview-caption"></p></div>
+              </div>
+            </div>
+
             <div class="field">
-              <div class="field-label">Your emission</div>
+              <div class="field-label">Your colour</div>
               <div id="lobby-color-picker" class="swatch-row"></div>
             </div>
 
@@ -753,6 +807,14 @@
             </div>
 
             <div id="lobby-host-controls">
+              <div class="field" data-room-option>
+                <div class="field-label">Room size <span class="field-unit">most players</span></div>
+                <div class="stepper">
+                  <button id="lobby-max-minus" class="stepper-btn" aria-label="Fewer players">−</button>
+                  <div id="lobby-max" class="stepper-value">6</div>
+                  <button id="lobby-max-plus" class="stepper-btn" aria-label="More players">+</button>
+                </div>
+              </div>
               <div class="field">
                 <div class="field-label">Mode</div>
                 <div id="lobby-mode-group" class="mode-grid"></div>
@@ -764,13 +826,56 @@
                   <button class="segment" data-size="small">9×5</button>
                   <button class="segment active" data-size="medium">11×6</button>
                   <button class="segment" data-size="large">13×7</button>
+                  <button class="segment" data-size="custom" data-room-option>Custom</button>
                 </div>
-                <div id="lobby-orientation-group" class="segmented" style="margin-top:8px">
-                  <button class="segment active" data-orient="portrait">Tall</button>
-                  <button class="segment" data-orient="landscape">Wide</button>
+                <div id="lobby-custom" class="custom-board hidden">
+                  <div class="custom-dim">
+                    <span class="custom-dim-label">Rows</span>
+                    <div class="stepper">
+                      <button class="stepper-btn" data-dim="rows" data-step="-1" aria-label="Fewer rows">−</button>
+                      <div id="lobby-rows" class="stepper-value">11</div>
+                      <button class="stepper-btn" data-dim="rows" data-step="1" aria-label="More rows">+</button>
+                    </div>
+                  </div>
+                  <div class="custom-dim">
+                    <span class="custom-dim-label">Columns</span>
+                    <div class="stepper">
+                      <button class="stepper-btn" data-dim="cols" data-step="-1" aria-label="Fewer columns">−</button>
+                      <div id="lobby-cols" class="stepper-value">6</div>
+                      <button class="stepper-btn" data-dim="cols" data-step="1" aria-label="More columns">+</button>
+                    </div>
+                  </div>
+                  <button id="lobby-fit" type="button" class="ghost-btn small-btn custom-fit">Best size for this room</button>
+                  <p class="field-note">Sizes are limited to what everyone can tap, even on a small phone.</p>
                 </div>
               </div>
-              <p class="field-note">Tournament and Survival are local-only for now — they need series state, or an AI, that the relay doesn't run yet.</p>
+              <div class="field hidden" id="lobby-wins-field">
+                <div class="field-label">Tournament <span class="field-unit">wins needed</span></div>
+                <div id="lobby-wins-group" class="segmented">
+                  <button class="segment" data-wins="2">First to 2</button>
+                  <button class="segment active" data-wins="3">First to 3</button>
+                  <button class="segment" data-wins="4">First to 4</button>
+                </div>
+                <p class="field-note">Each game starts by itself after the last, and a different player goes first.</p>
+              </div>
+              <div class="field" data-room-option>
+                <div class="field-label">Turn time <span id="lobby-turn-unit" class="field-unit">seconds</span></div>
+                <div id="lobby-turn-group" class="segmented">
+                  <button class="segment" data-turn="10">10</button>
+                  <button class="segment active" data-turn="20">20</button>
+                  <button class="segment" data-turn="30">30</button>
+                  <button class="segment" data-turn="60">60</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-label">Board direction <span class="field-unit">on your screen only</span></div>
+            <div id="lobby-orientation-group" class="segmented">
+              <button class="segment" data-orient="auto">Auto</button>
+              <button class="segment" data-orient="portrait">Tall</button>
+              <button class="segment" data-orient="landscape">Wide</button>
             </div>
           </div>
 
@@ -801,9 +906,9 @@
           <span id="lesson-step" class="lesson-step">Lesson · 1 of 5</span>
           <button id="lesson-skip" class="ghost-btn small-btn">Skip lesson</button>
         </div>
-        <div id="turn-clock" class="turn-clock hidden">
+        <div id="turn-clock" class="turn-clock hidden idle" role="timer" aria-label="Turn time left">
           <div class="turn-clock-bar"><span id="turn-clock-fill"></span></div>
-          <div id="turn-clock-value" class="turn-clock-value">10.0</div>
+          <div id="turn-clock-value" class="turn-clock-value">20.0</div>
         </div>
         <div id="board-host">
           <div id="chain-readout" class="chain-readout" aria-live="polite"></div>
@@ -812,7 +917,15 @@
           <div id="fps-meter" class="fps-meter hidden" aria-hidden="true"></div>
           <div id="puzzle-hud" class="puzzle-hud hidden"></div>
           <div id="taunt-feed" class="taunt-feed" aria-live="polite"></div>
+          <div id="power-slam" class="power-slam" aria-live="polite"></div>
         </div>
+        <!-- Powers (Chaos). Its own fixed strip under the board, so cards and
+             aiming never cover a cell or change the board's size mid-game. -->
+        <div id="power-bar" class="power-bar hidden">
+          <div id="power-slots" class="power-slots" role="group" aria-label="Your powers"></div>
+          <div id="power-info" class="power-info"></div>
+        </div>
+        <div id="player-tray" class="player-tray" aria-label="Players"></div>
         <div id="nova-dock" class="nova-stage nova-dock nova-quiet" aria-live="polite">
           <div class="nova-pfp"></div>
           <div class="nova-bubble">
@@ -827,7 +940,7 @@
                one is punctuation, the other is a sentence, and they carry
                separate cooldowns. Phrases are a fixed list — see
                src/net/taunts.ts for why there is no text field here. -->
-          <button id="chat-toggle" class="taunt-toggle" aria-label="Send a message" aria-expanded="false">💬</button>
+          <button id="chat-toggle" class="taunt-toggle" aria-label="Send a message" aria-expanded="false"><i data-icon="message-circle"></i></button>
           <div id="taunt-palette" class="taunt-palette hidden"></div>
           <div id="chat-palette" class="chat-palette hidden" role="group" aria-label="Quick chat"></div>
         </div>
@@ -837,6 +950,7 @@
       <section id="screen-win" class="screen hidden win-host">
         <div id="confetti-layer" class="confetti-layer"></div>
         <div class="win-card">
+          <div id="win-hero" class="win-hero pending" aria-hidden="true"></div>
           <div class="win-card-head">
             <div class="win-eyebrow">Match over</div>
             <!-- Two parts, typeset differently: who it was, then what they did.
@@ -916,9 +1030,9 @@
 
       <div id="sound-menu" class="sound-menu hidden" role="dialog" aria-label="Sound">
         <div class="sound-menu-title">Sound</div>
-        <label class="sound-row"><span class="sound-ico">🎮</span><span class="sound-name">Game sounds</span><input type="checkbox" class="switch" data-sound="fx" /></label>
-        <label class="sound-row"><span class="sound-ico">🎵</span><span class="sound-name">Music</span><input type="checkbox" class="switch" data-sound="music" /></label>
-        <label class="sound-row"><span class="sound-ico">🎙️</span><span class="sound-name">Nova's voice</span><input type="checkbox" class="switch" data-sound="nova" /></label>
+        <label class="sound-row"><span class="sound-ico"><i data-icon="gamepad-2"></i></span><span class="sound-name">Game sounds</span><input type="checkbox" class="switch" data-sound="fx" /></label>
+        <label class="sound-row"><span class="sound-ico"><i data-icon="music"></i></span><span class="sound-name">Music</span><input type="checkbox" class="switch" data-sound="music" /></label>
+        <label class="sound-row"><span class="sound-ico"><i data-icon="mic"></i></span><span class="sound-name">Nova's voice</span><input type="checkbox" class="switch" data-sound="nova" /></label>
         <button type="button" class="sound-all" data-sound="all">Mute everything</button>
       </div>
 

@@ -1,7 +1,7 @@
 {
   "name": "chain-reaction-remaster",
   "private": true,
-  "version": "2.0.5",
+  "version": "3.0.1",
   "type": "module",
   "scripts": {
     "dev": "vite",

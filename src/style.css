@@ -1053,41 +1053,71 @@ body.board-showing {
   flex-shrink: 0;
 }
 
+/* One row, always: wrapping onto a second line would change the HUD's height
+   and the board would resize with it. Names shorten instead. */
 .player-pills {
   flex: 1;
   display: flex;
   gap: 5px;
   justify-content: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
+  overflow: hidden;
 }
 
 .pill {
+  --pc: var(--accent);
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
-  border-radius: var(--r-sm);
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px 0 4px;
+  border-radius: 999px;
   background: var(--panel);
   border: 1px solid var(--hairline);
   font-size: 12px;
   font-weight: 500;
   color: var(--text-dim);
-  transition: color var(--t-base) var(--ease-out), border-color var(--t-base) var(--ease-out), background var(--t-base) var(--ease-out);
+  transition: color var(--t-base) var(--ease-out), border-color var(--t-base) var(--ease-out),
+    background var(--t-base) var(--ease-out), box-shadow var(--t-base) var(--ease-out);
 }
 
-.pill .dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+/* Profile picture, ringed in the player's colour. */
+.pill .pavatar {
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--panel-2);
+  box-shadow: 0 0 0 2px var(--pc);
+  transition: box-shadow var(--t-base) var(--ease-out), transform var(--t-base) var(--ease-out);
+}
+
+.pill .pavatar svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .pill .pname {
+  min-width: 0;
   max-width: 78px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Four or more players: faces and counts only, plus the name of whoever is
+   playing, so the row still fits a phone. */
+.player-pills.crowded .pill:not(.active) .pname {
+  display: none;
+}
+
+.player-pills.crowded .pill {
+  padding-right: 8px;
 }
 
 .pill .pscore {
@@ -1116,6 +1146,12 @@ body.board-showing {
 .pill.active {
   color: var(--text);
   background: var(--panel-2);
+  border-color: var(--pc);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pc) 30%, transparent), 0 0 14px color-mix(in srgb, var(--pc) 22%, transparent);
+}
+
+.pill.active .pavatar {
+  box-shadow: 0 0 0 2px var(--pc), 0 0 10px var(--pc);
 }
 
 .pill.active .pscore {
@@ -1124,6 +1160,10 @@ body.board-showing {
 
 .pill.eliminated {
   opacity: 0.28;
+}
+
+.pill.eliminated .pavatar {
+  filter: grayscale(1);
 }
 
 .pill.eliminated .pname {
@@ -1137,7 +1177,7 @@ body.board-showing {
   border-color: rgba(255, 176, 32, 0.45);
 }
 
-.pill.offline .dot {
+.pill.offline .pavatar {
   animation: offline-blink 1.4s ease-in-out infinite;
 }
 
@@ -1170,18 +1210,25 @@ body.board-showing {
   color: var(--hairline-strong);
 }
 
-/* ---------- Turn clock (Blitz) ---------- */
+/* ---------- Turn clock (online and Blitz) ----------
+   A fixed-height row that stays for the whole match. It is only ever shown or
+   hidden when a match starts, never between turns, so the board below it is
+   laid out once and does not resize while the clock runs. */
 .turn-clock {
+  --clock-color: var(--accent);
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 14px 8px;
+  height: 22px;
+  padding: 0 14px 6px;
   flex-shrink: 0;
+  transition: opacity var(--t-base) var(--ease-out);
 }
 
 .turn-clock-bar {
   flex: 1;
-  height: 2px;
+  height: 4px;
+  border-radius: 999px;
   background: var(--hairline);
   overflow: hidden;
 }
@@ -1190,22 +1237,30 @@ body.board-showing {
   display: block;
   height: 100%;
   width: 100%;
+  border-radius: inherit;
   transform-origin: left center;
-  background: var(--accent);
+  background: var(--clock-color);
+  box-shadow: 0 0 8px var(--clock-color);
   transition: background 0.2s linear;
 }
 
 .turn-clock-value {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--text-dim);
-  min-width: 34px;
+  color: var(--text);
+  min-width: 38px;
   text-align: right;
 }
 
-.turn-clock.urgent .turn-clock-bar span {
-  background: var(--danger);
+/* Between turns (a cascade playing out, the next turn not started yet). */
+.turn-clock.idle {
+  opacity: 0.45;
+}
+
+.turn-clock.urgent {
+  --clock-color: var(--danger);
 }
 
 .turn-clock.urgent .turn-clock-value {
@@ -6321,6 +6376,19 @@ body.with-tabbar .tab-page .page-body {
   color: var(--text-faint);
 }
 
+/* A fun mode in the ranked queue: matchmade, never rated. */
+.mode-card .fun-tag {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: color-mix(in srgb, #ff8a3d 22%, transparent);
+  color: #ffb27a;
+  box-shadow: 0 0 10px -2px color-mix(in srgb, #ff8a3d 60%, transparent);
+}
+
 @media (min-width: 600px) {
   .mode-card {
     width: 168px;
@@ -6526,7 +6594,7 @@ body.with-tabbar .tab-page .page-body {
 .settings-pane {
   display: flex;
   flex-direction: column;
-  animation: taunt-in var(--t-fast) var(--ease-out);
+  animation: pane-in var(--t-fast) var(--ease-out);
 }
 
 .settings-pane .section-label {
@@ -6591,7 +6659,7 @@ body.with-tabbar .tab-page .page-body {
   border-radius: var(--r-md);
   background: rgba(13, 17, 22, 0.98);
   box-shadow: 0 18px 44px -14px rgba(0, 0, 0, 0.9);
-  animation: taunt-in var(--t-fast) var(--ease-pop);
+  animation: pane-in var(--t-fast) var(--ease-pop);
 }
 
 .sound-menu.hidden {
@@ -6770,6 +6838,1239 @@ body.with-tabbar .tab-page .page-body {
   border-style: dashed;
 }
 
+.points-table .pt.fun {
+  color: #ffb27a;
+  border-color: color-mix(in srgb, #ff8a3d 45%, transparent);
+  font-family: var(--font-ui);
+}
+
+.points-table .pt.fun b {
+  color: #ffb27a;
+  font-weight: 700;
+}
+
 .settings-switch {
   padding: 8px 2px;
+}
+
+/* =====================================================================
+   Pass and play for big tables, custom boards, settings icons, tablets
+   ===================================================================== */
+
+/* ---------- Profile avatar: a circle, like the picture inside it ---------- */
+.profile-avatar {
+  border-radius: 50%;
+  overflow: hidden;
+  border: none;
+  box-shadow: 0 0 0 2px var(--hairline-strong);
+}
+
+.profile-avatar:hover,
+.profile-avatar:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.profile-avatar svg {
+  display: block;
+}
+
+/* ---------- Home: Pass and play as the second big button ---------- */
+.cta-btn.cta-alt {
+  background: var(--surface-1, var(--panel));
+  color: var(--text);
+  border: 1px solid var(--accent-line);
+  box-shadow: inset 0 0 0 1px rgba(58, 217, 255, 0.06);
+}
+
+.cta-btn.cta-alt .cta-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cta-btn.cta-alt .cta-sub {
+  color: var(--text-dim);
+}
+
+/* ---------- HUD pills: seven or more players ---------- */
+.player-pills {
+  scrollbar-width: none;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  justify-content: safe center;
+}
+
+.player-pills::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------- Player tray: five or more players, under the board ---------- */
+.player-tray {
+  display: none;
+}
+
+/* The board takes exactly the height it needs; the tray has the rest. */
+#screen-game.has-tray #board-host {
+  flex: 0 1 auto;
+  width: 100%;
+  aspect-ratio: var(--board-aspect);
+  margin-top: auto;
+}
+
+#screen-game.has-tray .player-tray {
+  /* Starts at its smallest, so the board gets first call on the space; then
+     takes up whatever the board leaves. */
+  --seat-h: 62px;
+  --seat-max: 96px;
+  --seat-gap: 6px;
+  box-sizing: border-box;
+  flex: 1 0 calc(var(--tray-rows, 2) * (var(--seat-h) + var(--seat-gap)) + 10px);
+  /* Past this, what is left goes above and below, keeping board and players
+     together in the middle. */
+  max-height: calc(var(--tray-rows, 2) * (var(--seat-max) + var(--seat-gap)) + 10px);
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--tray-cols, 5), minmax(0, 1fr));
+  grid-auto-rows: minmax(var(--seat-h), var(--seat-max));
+  align-content: center;
+  gap: var(--seat-gap);
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto auto;
+  padding: 6px 10px max(10px, env(safe-area-inset-bottom));
+}
+
+.seat {
+  --pc: var(--accent);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 6px 4px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--panel);
+  color: var(--text-dim);
+  transition: border-color var(--t-base) var(--ease-out), background var(--t-base) var(--ease-out);
+}
+
+.seat .pavatar {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  box-shadow: 0 0 0 2px var(--pc);
+}
+
+.seat .pavatar svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.seat .pname {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.seat .pscore {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pc);
+}
+
+.seat .pteam {
+  position: absolute;
+  top: 5px;
+  left: 6px;
+}
+
+.seat.active {
+  color: var(--text);
+  border-color: var(--pc);
+  background: color-mix(in srgb, var(--pc) 14%, var(--panel));
+}
+
+.seat.eliminated {
+  opacity: 0.3;
+}
+
+.seat.eliminated .pavatar {
+  filter: grayscale(1);
+}
+
+.seat.offline {
+  border-style: dashed;
+}
+
+@media (min-width: 600px) {
+  #screen-game.has-tray .player-tray {
+    --seat-h: 70px;
+    --seat-gap: 8px;
+    --seat-max: 110px;
+  }
+
+  .seat .pavatar {
+    width: 38px;
+    height: 38px;
+  }
+
+  .seat .pname {
+    font-size: 12px;
+  }
+}
+
+/* One slim row across a wide screen. */
+@media (min-aspect-ratio: 115/100) {
+  #screen-game.has-tray .player-tray {
+    --seat-h: 56px;
+    --seat-max: 72px;
+    --seat-gap: 6px;
+    max-width: none;
+  }
+
+  .seat {
+    gap: 3px;
+  }
+
+  .seat .pavatar {
+    width: 26px;
+    height: 26px;
+  }
+}
+
+.custom-fit.on {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+/* ---------- Setup: roster in two columns once it gets long ---------- */
+@media (min-width: 480px) {
+  .roster {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  }
+}
+
+/* ---------- Custom board ---------- */
+.custom-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-top: 10px;
+}
+
+.custom-dim {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  background: var(--panel);
+}
+
+.custom-dim-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+/* Two steppers side by side have to fit a 320px phone. */
+.custom-dim .stepper {
+  width: 100%;
+  justify-content: space-between;
+  gap: 2px;
+}
+
+.custom-dim .stepper-value {
+  min-width: 0;
+  flex: 1;
+  text-align: center;
+}
+
+.custom-dim .stepper-btn {
+  flex: none;
+}
+
+.custom-board .stepper-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.custom-fit {
+  grid-column: 1 / -1;
+}
+
+.custom-board .field-note {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.custom-board .field-note.warn {
+  color: var(--warn, #ffb454);
+}
+
+/* ---------- Settings: line icons ---------- */
+.settings-tab .icon.st-ico {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+.sound-ico {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sound-ico .icon {
+  width: 17px;
+  height: 17px;
+}
+
+.sound-name .sound-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.sound-row {
+  gap: 12px;
+}
+
+#chat-toggle .icon {
+  width: 19px;
+  height: 19px;
+}
+
+#chat-toggle {
+  display: grid;
+  place-items: center;
+  color: var(--text);
+}
+
+/* ---------- Tablets (portrait and small landscape) ---------- */
+@media (min-width: 600px) and (max-width: 899px) {
+  .home > * {
+    max-width: 640px;
+  }
+
+  .home-hero .mark {
+    width: 72px;
+    height: 72px;
+  }
+
+  .home-hero .logo {
+    font-size: 76px;
+  }
+
+  .home-hero .tagline {
+    font-size: 16px;
+  }
+
+  /* The two big buttons sit side by side. */
+  .home-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+
+  .home-actions .list-group {
+    grid-column: 1 / -1;
+  }
+
+  .cta-btn {
+    min-height: 96px;
+    padding: 18px 20px;
+  }
+
+  .cta-title {
+    font-size: 18px;
+  }
+
+  .home-actions .list-row {
+    min-height: 72px;
+  }
+
+  .home-top {
+    min-height: 60px;
+  }
+
+  .home-avatar {
+    width: 48px;
+    height: 48px;
+  }
+}
+
+@media (min-width: 600px) {
+  /* Sheets get room to breathe instead of a phone-width column. */
+  .setup-card {
+    max-width: 560px;
+  }
+
+  /* Bigger HUD on a bigger screen. */
+  #hud-top {
+    padding: 12px 18px;
+    gap: 10px;
+  }
+
+  .pill {
+    height: 40px;
+    font-size: 13px;
+    padding-right: 12px;
+  }
+
+  .pill .pavatar {
+    width: 30px;
+    height: 30px;
+  }
+
+  .pill .pname {
+    max-width: 120px;
+  }
+
+  .turn-clock {
+    height: 26px;
+    padding: 0 22px 8px;
+  }
+
+  .turn-clock-bar {
+    height: 5px;
+  }
+
+  .turn-clock-value {
+    font-size: 13px;
+  }
+}
+
+/* For blocks that are not centred with translateX(-50%), which taunt-in assumes. */
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.lobby-face {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  box-shadow: 0 0 0 2px var(--pc);
+}
+
+.lobby-face svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#lobby-host-controls .stepper-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* Clipped rather than hidden: a hidden box can still be scrolled by focusing or
+   revealing something inside it, which shifted every screen up under the top
+   edge and left it there. */
+#app {
+  overflow: clip;
+}
+
+/* ---------- Powers (Chaos) ---------- */
+.power-bar {
+  flex-shrink: 0;
+  height: 58px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 6px 14px;
+}
+
+.power-bar.hidden {
+  display: none;
+}
+
+.power-slots {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.power-card {
+  --pw: var(--accent);
+  position: relative;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--pw) 55%, transparent);
+  background:
+    radial-gradient(120% 120% at 30% 20%, color-mix(in srgb, var(--pw) 34%, transparent), transparent 70%),
+    rgba(12, 15, 20, 0.92);
+  color: var(--pw);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--pw) 28%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 0.15s var(--ease-out), box-shadow 0.15s, opacity 0.2s;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.power-card .icon {
+  width: 22px;
+  height: 22px;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--pw) 70%, transparent));
+}
+
+.power-card:active {
+  transform: scale(0.92);
+}
+
+.power-card.armed {
+  transform: translateY(-3px);
+  box-shadow: 0 0 0 2px var(--pw), 0 0 22px color-mix(in srgb, var(--pw) 60%, transparent);
+  animation: power-armed 1s ease-in-out infinite;
+}
+
+@keyframes power-armed {
+  50% {
+    box-shadow: 0 0 0 2px var(--pw), 0 0 32px color-mix(in srgb, var(--pw) 80%, transparent);
+  }
+}
+
+.power-card.waiting {
+  opacity: 0.45;
+  cursor: default;
+  box-shadow: none;
+}
+
+.power-card.fresh {
+  animation: power-fresh 0.7s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+@keyframes power-fresh {
+  0% {
+    transform: scale(0.2) rotate(-25deg);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.18) rotate(4deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0);
+  }
+}
+
+.power-card.empty {
+  border: 1px dashed var(--hairline-strong, rgba(255, 255, 255, 0.16));
+  background: rgba(255, 255, 255, 0.02);
+  box-shadow: none;
+  color: var(--text-dim);
+  cursor: default;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.power-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--text-dim);
+}
+
+.power-info .pi-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.power-info b {
+  color: var(--pw, var(--text));
+  font-weight: 700;
+}
+
+.power-info .pi-btn {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  font-size: 12.5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.power-info .pi-btn .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.power-info .pi-btn.go {
+  border-color: color-mix(in srgb, var(--pw) 70%, transparent);
+  background: color-mix(in srgb, var(--pw) 22%, rgba(10, 12, 16, 0.9));
+  color: #fff;
+}
+
+.power-info .pi-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.power-info.shake {
+  animation: power-shake 0.3s;
+}
+
+@keyframes power-shake {
+  25% {
+    transform: translateX(-5px);
+  }
+  75% {
+    transform: translateX(5px);
+  }
+}
+
+/* The moment a power goes off: its name slammed across the board. */
+.power-slam {
+  --pw: var(--accent);
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  z-index: 6;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  text-align: center;
+}
+
+.power-slam .ps-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  display: grid;
+  place-items: center;
+  color: var(--pw);
+  background: radial-gradient(circle, color-mix(in srgb, var(--pw) 35%, transparent), rgba(8, 10, 14, 0.85) 72%);
+  border: 1px solid color-mix(in srgb, var(--pw) 60%, transparent);
+  box-shadow: 0 0 40px color-mix(in srgb, var(--pw) 55%, transparent);
+}
+
+.power-slam .ps-icon .icon {
+  width: 34px;
+  height: 34px;
+}
+
+.power-slam .ps-name {
+  font-family: var(--font-ui);
+  font-size: clamp(30px, 9vw, 54px);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 0 0 18px var(--pw), 0 0 42px var(--pw), 0 3px 0 rgba(0, 0, 0, 0.5);
+  line-height: 1;
+}
+
+.power-slam .ps-by {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(8, 10, 14, 0.75);
+}
+
+.power-slam.go {
+  animation: power-slam 1.25s cubic-bezier(0.2, 1, 0.3, 1) forwards;
+}
+
+@keyframes power-slam {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.4);
+  }
+  14% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.94);
+  }
+  22% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -62%) scale(1.08);
+  }
+}
+
+/* Held powers, as small dots on each player's pill or seat. */
+.ppow {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: 2px;
+  flex-shrink: 0;
+}
+
+.ppow i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pw);
+  box-shadow: 0 0 6px var(--pw);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .power-slam.go {
+    animation-duration: 0.9s;
+  }
+  .power-card.armed {
+    animation: none;
+  }
+}
+
+/* ---------- Match intro (src/render3d/MatchIntro.ts) ----------
+   A full-screen cutscene layer above everything: the 3D canvas, cinematic
+   letterbox bars, a lower-third caption, a slot for the search controls, a
+   Skip pill and the white flash that hands over to the board. */
+.match-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: #05070c;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.28s var(--ease-out);
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+}
+.match-intro.in { opacity: 1; }
+/* The victory film opens on full white over a board that has already gone
+   white: it must be there at once, not fade in over it. */
+.match-intro.victory { transition: none; opacity: 1; }
+
+/* ---------- The board going critical (hand-off to the victory film) ---------- */
+#board-host.going-critical {
+  animation: board-push 1s cubic-bezier(0.55, 0, 0.9, 0.4) both;
+}
+@keyframes board-push {
+  from { transform: none; filter: none; }
+  to { transform: scale(1.18); filter: brightness(1.9) saturate(1.3); }
+}
+.board-crit {
+  position: fixed;
+  inset: 0;
+  z-index: 1999;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+}
+.board-crit::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 140vmax;
+  height: 140vmax;
+  margin: -70vmax 0 0 -70vmax;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff 0%, #fff 22%, color-mix(in srgb, var(--pc, #3ad9ff) 45%, #fff) 38%, color-mix(in srgb, var(--pc, #3ad9ff) 55%, transparent) 55%, transparent 70%);
+  transform: scale(0.08);
+}
+.board-crit.on { visibility: visible; animation: crit-in 1s cubic-bezier(0.6, 0, 0.85, 0.5) both; }
+.board-crit.on::before { animation: crit-grow 1s cubic-bezier(0.6, 0, 0.85, 0.5) both; }
+.board-crit.on.fade { opacity: 0; transition: opacity 0.4s ease-out; animation: none; }
+@keyframes crit-in {
+  0% { opacity: 0; }
+  25% { opacity: 0.85; }
+  100% { opacity: 1; }
+}
+@keyframes crit-grow {
+  0% { transform: scale(0.08); }
+  100% { transform: scale(3.2); }
+}
+.match-intro.leaving { opacity: 0; transition-duration: 0.3s; }
+/* After the flash the layer itself goes see-through, so the flash fades off
+   the board that is now underneath it. */
+.match-intro.revealing { background: transparent; pointer-events: none; }
+.match-intro .mi-canvas { position: absolute; inset: 0; }
+.match-intro .mi-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
+}
+.match-intro .mi-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 9vh;
+  background: #000;
+  transform: scaleY(0);
+  transition: transform 0.6s var(--ease-soft);
+  pointer-events: none;
+}
+.match-intro .mi-bar-top { top: 0; transform-origin: top; }
+.match-intro .mi-bar-bottom { bottom: 0; transform-origin: bottom; }
+.match-intro.in .mi-bar { transform: scaleY(1); }
+/* No letterbox on either cutscene: the full screen is the shot. */
+.match-intro .mi-bar { display: none; }
+.match-intro.revealing .mi-bar { transform: scaleY(0); transition-duration: 0.45s; }
+.match-intro .mi-caption {
+  position: absolute;
+  left: max(22px, env(safe-area-inset-left));
+  bottom: calc(9vh + 22px + env(safe-area-inset-bottom));
+  font-family: var(--font-ui);
+  color: #fff;
+  opacity: 0;
+  transform: translateX(-14px);
+  transition: opacity 0.5s var(--ease-out), transform 0.5s var(--ease-out);
+  pointer-events: none;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
+}
+.match-intro.has-caption.falling .mi-caption { opacity: 1; transform: none; }
+/* Out with the white: the match name lingers a beat, then fades and glides off.
+   (As specific as the rule that shows it, or that one wins and the name is
+   cut when the layer goes.) */
+.match-intro.has-caption.revealing .mi-caption,
+.match-intro.revealing .mi-caption {
+  opacity: 0;
+  transform: translateX(-18px);
+  transition: opacity 0.7s cubic-bezier(0.4, 0, 0.2, 1) 0.25s, transform 0.8s cubic-bezier(0.4, 0, 0.2, 1) 0.25s;
+}
+.match-intro .mi-title {
+  font-size: clamp(20px, 5.4vw, 34px);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.match-intro .mi-sub {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: clamp(11px, 3vw, 14px);
+  letter-spacing: 0.12em;
+  color: #9fe8ff;
+}
+.match-intro .mi-hud {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(9vh + 18px + env(safe-area-inset-top));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-ui);
+  color: #fff;
+}
+.match-intro .mi-hud:empty { display: none; }
+.match-intro.revealing .mi-hud { opacity: 0; transition: opacity 0.2s; }
+.match-intro .mi-skip {
+  position: absolute;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: calc(9vh + 20px + env(safe-area-inset-bottom));
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(8, 12, 18, 0.55);
+  color: #fff;
+  font: 600 13px var(--font-ui);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  cursor: pointer;
+}
+.match-intro .mi-skip.hidden,
+.match-intro.revealing .mi-skip { display: none; }
+.match-intro .mi-flash {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 50%, #ffffff 0%, #eafcff 55%, #c9f3ff 100%);
+  opacity: 0;
+  pointer-events: none;
+}
+/* Out of the core's white onto the board: held a moment, then eased off
+   (slow at both ends, not dropped all at once) while the board settles out
+   of its glow underneath — the win's hand-off played backwards. */
+.match-intro.revealing .mi-flash { opacity: 0 !important; transition: opacity 1.05s cubic-bezier(0.5, 0, 0.3, 1) 0.08s; }
+#board-host.from-critical {
+  animation: board-settle 1.15s cubic-bezier(0.25, 0.6, 0.2, 1) both;
+}
+@keyframes board-settle {
+  from { transform: scale(1.18); filter: brightness(1.9) saturate(1.3); }
+  to { transform: none; filter: none; }
+}
+
+/* Search controls while the bomb falls. */
+.mi-search {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-radius: 16px;
+  background: rgba(6, 10, 16, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  max-width: min(420px, 88vw);
+  text-align: center;
+}
+.mi-search-text { font-weight: 700; font-size: 15px; letter-spacing: 0.02em; }
+.mi-search-time { font-family: var(--font-mono); font-size: 12px; color: #9fe8ff; letter-spacing: 0.1em; }
+.mi-search-offer { font-size: 13px; color: var(--text-dim); margin: 2px 0 0; }
+.mi-search-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.mi-search-actions button {
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font: 600 13px var(--font-ui);
+  cursor: pointer;
+}
+.mi-search-actions button.primary { background: #3ad9ff; border-color: #3ad9ff; color: #04121a; }
+
+/* ---------- Victory cinematic (src/render3d/VictoryCinematic.ts) ----------
+   Reuses the intro's layer (canvas, letterbox, Skip, flash) and adds: the dust
+   that rides in on the shock, a heat tint, and the stage the winner celebrates
+   on. It lives inside #screen-win, under the result card, which turns into a
+   frosted panel in the middle of the screen once the cinematic hands over. */
+.win-host > .match-intro { pointer-events: auto; }
+.match-intro.victory { background: #05070c; }
+.match-intro.vc-open .mi-bar { transform: scaleY(0); transition-duration: 0.8s; }
+.match-intro .vc-dust {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 50% 60%, rgba(214, 178, 132, 0.55) 0%, rgba(150, 118, 86, 0.88) 55%, rgba(70, 52, 38, 0.97) 100%);
+}
+.match-intro .vc-heat {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  background: radial-gradient(ellipse at 50% 35%, rgba(255, 150, 60, 0.32), rgba(255, 90, 30, 0.08) 60%, transparent 80%);
+}
+
+.vc-stage {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(9vh + 18px + env(safe-area-inset-bottom));
+  top: 34%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  pointer-events: none;
+  visibility: hidden;
+  font-family: var(--font-ui);
+  color: #fff;
+}
+.vc-stage.on { visibility: visible; }
+
+.vc-heroes {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: clamp(8px, 3vw, 22px);
+  --hs: clamp(130px, 34vmin, 220px);
+  transform-origin: 50% 50%;
+}
+.vc-heroes.team { --hs: clamp(104px, 26vmin, 170px); }
+.vc-heroes.gone { opacity: 0; transition: opacity 0.15s; }
+.vc-hero {
+  position: relative;
+  width: var(--hs);
+  height: calc(var(--hs) * 1.18);
+}
+.vc-shadow {
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  bottom: 2%;
+  height: 9%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.6), transparent);
+  opacity: 0;
+}
+.vc-hop, .vc-spin { position: absolute; inset: 0; transform-origin: 50% 92%; }
+.vc-hop { opacity: 0; }
+.vc-char { position: absolute; left: 0; right: 0; bottom: 0; filter: drop-shadow(0 0 18px color-mix(in srgb, var(--pc) 70%, transparent)) drop-shadow(0 6px 10px rgba(0, 0, 0, 0.5)); }
+.vc-char svg { display: block; width: 100%; height: auto; }
+.vc-crown {
+  position: absolute;
+  left: 50%;
+  top: 4%;
+  width: 38%;
+  opacity: 0;
+  transform: translateX(-50%) rotate(-8deg);
+}
+.vc-crown svg { display: block; width: 100%; height: auto; filter: drop-shadow(0 0 10px rgba(255, 210, 58, 0.7)); }
+
+/* Drop in (stretch on the way down, squash on landing), then celebrate: a
+   hop every 1.8 s with a full spin on every other one. */
+.vc-stage.on .vc-hero .vc-hop {
+  animation:
+    vc-drop 0.92s calc(var(--i) * 0.14s) cubic-bezier(0.35, 0, 0.6, 1) both,
+    vc-hop 1.8s calc(1.05s + var(--i) * 0.14s) ease-in-out infinite;
+}
+.vc-stage.on .vc-hero .vc-spin { animation: vc-spin 3.6s calc(1.05s + var(--i) * 0.14s) ease-in-out infinite; }
+.vc-stage.on .vc-hero .vc-shadow {
+  animation:
+    vc-shadow-in 0.92s calc(var(--i) * 0.14s) both,
+    vc-shadow 1.8s calc(1.05s + var(--i) * 0.14s) ease-in-out infinite;
+}
+.vc-stage.on .vc-hero .vc-crown { animation: vc-crown 0.7s calc(0.72s + var(--i) * 0.14s) cubic-bezier(0.3, 1.5, 0.5, 1) both; }
+@keyframes vc-drop {
+  0% { opacity: 1; transform: translateY(-115vh) scale(0.82, 1.28); }
+  52% { transform: translateY(0) scale(0.84, 1.22); }
+  62% { transform: translateY(0) scale(1.34, 0.66); }
+  76% { transform: translateY(-16%) scale(0.92, 1.1); }
+  89% { transform: translateY(0) scale(1.1, 0.9); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes vc-hop {
+  0%, 100% { opacity: 1; transform: none; }
+  12% { transform: scale(1.14, 0.86); }
+  28% { transform: translateY(-30%) scale(0.9, 1.12); }
+  42% { transform: translateY(-36%) scale(1, 1); }
+  58% { transform: translateY(0) scale(0.95, 1.06); }
+  66% { transform: scale(1.12, 0.88); }
+  78% { transform: translateY(-4%) scale(0.98, 1.02); }
+}
+/* A gentle sway between hops — no full spins, which caught the character
+   sideways mid-turn and broke the beat of the celebration. */
+@keyframes vc-spin {
+  0%, 50% { transform: none; }
+  60% { transform: rotate(-7deg); }
+  70% { transform: rotate(6deg); }
+  80% { transform: rotate(-4deg); }
+  90%, 100% { transform: none; }
+}
+@keyframes vc-shadow-in { 0%, 50% { opacity: 0; transform: scale(0.3); } 62% { opacity: 1; transform: scale(1.25); } 100% { opacity: 1; transform: none; } }
+@keyframes vc-shadow {
+  0%, 100% { transform: none; opacity: 1; }
+  12% { transform: scale(1.15); }
+  42% { transform: scale(0.6); opacity: 0.45; }
+  66% { transform: scale(1.12); opacity: 1; }
+}
+@keyframes vc-crown {
+  0% { opacity: 0; transform: translate(-50%, -260%) rotate(-40deg); }
+  60% { opacity: 1; transform: translate(-50%, 10%) rotate(-4deg); }
+  100% { opacity: 1; transform: translateX(-50%) rotate(-8deg); }
+}
+
+/* A burst of sparks on landing. */
+.vc-sparks { position: absolute; left: 50%; top: 62%; width: 0; height: 0; }
+.vc-sparks i {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px;
+  opacity: 0;
+  background: var(--pc);
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+  filter: drop-shadow(0 0 6px var(--pc));
+}
+.vc-sparks i:nth-child(3n) { background: #fff; width: 9px; height: 9px; margin: -4.5px; }
+.vc-sparks i:nth-child(4n) { background: #ffd23a; }
+.vc-stage.on .vc-sparks i { animation: vc-spark 1.1s calc(0.52s + var(--sd) + var(--i, 0) * 0.14s) cubic-bezier(0.1, 0.8, 0.3, 1) both; }
+@keyframes vc-spark {
+  0% { opacity: 1; transform: translate(0, 0) scale(0.4) rotate(0deg); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1.1) rotate(160deg); }
+}
+
+.vc-title { position: relative; text-align: center; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.7); }
+.vc-eyebrow {
+  font-family: var(--font-mono);
+  font-size: clamp(10px, 2.6vw, 12px);
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  color: #ffd23a;
+  opacity: 0;
+}
+.vc-name {
+  margin-top: 4px;
+  font-weight: 800;
+  font-size: clamp(30px, 9vw, 56px);
+  line-height: 1.02;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 0 0 22px var(--pc), 0 3px 14px rgba(0, 0, 0, 0.8);
+  opacity: 0;
+  /* Never clipped: any overflow clip cuts the glow off square and leaves a
+     coloured block behind the name. A long name wraps instead. */
+  max-width: 92vw;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.vc-verb {
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: clamp(11px, 3vw, 14px);
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.82);
+  padding-left: 0.34em;
+  opacity: 0;
+}
+.vc-stage.on .vc-eyebrow { animation: vc-rise 0.5s 0.62s ease-out both; }
+.vc-stage.on .vc-name { animation: vc-name 0.7s 0.7s cubic-bezier(0.2, 1, 0.3, 1) both; }
+.vc-stage.on .vc-verb { animation: vc-rise 0.5s 0.95s ease-out both; }
+.vc-stage.board .vc-title { opacity: 0; transition: opacity 0.3s; }
+@keyframes vc-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes vc-name {
+  from { opacity: 0; letter-spacing: 0.5em; transform: scale(1.25); }
+  to { opacity: 1; letter-spacing: 0.06em; transform: none; }
+}
+
+/* ---------- The result card over the cinematic: frosted, centred ---------- */
+.win-host.cine { display: flex; align-items: center; justify-content: center; }
+.win-host.cine .win-card {
+  position: relative;
+  z-index: 2100;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: min(380px, calc(100vw - 28px));
+  max-width: none;
+  margin: 46px 0 0;
+  padding-top: 54px;
+  background: rgba(6, 10, 16, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(18px) saturate(1.35);
+  -webkit-backdrop-filter: blur(18px) saturate(1.35);
+  /* Grows from its top edge, where the winner has just landed, so the slot
+     holding them stays put while the card comes in. */
+  transform-origin: 50% 0;
+  animation: win-card-cine-in 0.42s cubic-bezier(0.2, 1, 0.3, 1) both;
+}
+@keyframes win-card-cine-in {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: none; }
+}
+.win-host.cine-playing .win-card { visibility: hidden; animation: none; }
+.win-host.cine .win-card-head { text-align: center; }
+.win-host.cine .win-title { align-items: center; }
+/* The stats are separate tiles: nothing behind the row itself, or it shows
+   as a band across the card between and around them. */
+.win-host.cine .win-metrics { background: none; border: none; }
+.win-host.cine .win-metric { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.1); }
+/* Wide tracking leaves a trailing gap; balance it so the word sits centred. */
+.win-host.cine .win-verb { padding-left: 0.3em; }
+.win-host.cine .leaderboard-row { background: rgba(255, 255, 255, 0.05); }
+.win-host.cine .leaderboard-row.winner { background: var(--win-glow, var(--accent-soft)); }
+.win-host.cine .win-rank { background: rgba(255, 255, 255, 0.04); }
+.win-hero { display: none; }
+.win-host.cine .win-hero {
+  position: absolute;
+  left: 50%;
+  top: -58px;
+  height: 104px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 4px;
+  align-items: flex-end;
+  pointer-events: none;
+}
+.win-hero.pending { visibility: hidden; }
+.win-hero .wh-char {
+  width: 96px;
+  height: 104px;
+  position: relative;
+  animation: wh-bob 1.8s ease-in-out infinite;
+  transform-origin: 50% 95%;
+  filter: drop-shadow(0 0 14px var(--pc, #3ad9ff)) drop-shadow(0 6px 8px rgba(0, 0, 0, 0.5));
+}
+.win-hero .wh-char:nth-child(2) { animation-delay: 0.2s; }
+.win-hero.team .wh-char { width: 78px; height: 86px; }
+.win-hero .wh-char svg { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: auto; }
+@keyframes wh-bob {
+  0%, 100% { transform: none; }
+  15% { transform: scale(1.08, 0.92); }
+  40% { transform: translateY(-12%) scale(0.95, 1.06); }
+  65% { transform: translateY(0) scale(1.05, 0.95); }
+}
+.leaderboard-row .lb-face { display: none; }
+.win-host.cine .leaderboard-row .lb-face { display: flex; width: 24px; height: 24px; flex-shrink: 0; border-radius: 50%; overflow: hidden; box-shadow: 0 0 0 1.5px var(--pc); }
+.win-host.cine .leaderboard-row .lb-face svg { width: 100%; height: 100%; }
+.win-host.cine .leaderboard-row .dot { display: none; }
+
+/* A short (landscape) screen: the winner stands beside the card instead of on
+   top of it, and the card drops its stats grid to fit. */
+@media (max-height: 560px) {
+  .win-host.cine .win-card {
+    margin: 0 0 0 110px;
+    padding-top: 14px;
+    transform-origin: 0 50%;
+  }
+  .win-host.cine .win-metrics { display: none; }
+  .win-host.cine .win-hero {
+    left: auto;
+    right: calc(100% + 10px);
+    top: 50%;
+    transform: translateY(-50%);
+  }
+  .vc-stage { top: 22%; }
 }

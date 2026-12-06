@@ -24,6 +24,15 @@ export type OrientationPref = 'auto' | 'portrait' | 'landscape';
 export interface Prefs {
   mode: GameModeKey;
   boardSize: BoardSizeKey;
+  /** Pass and play on a board the players sized themselves, instead of one
+   *  of the three presets. The dimensions are kept even while it is off, so
+   *  switching back restores the last custom board. */
+  customBoard: boolean;
+  customRows: number;
+  customCols: number;
+  /** The custom board follows the screen and player count until a player
+   *  sizes it by hand. */
+  customAuto: boolean;
   players: number;
   orbStyle: OrbStyleKey;
   muted: boolean;
@@ -33,6 +42,8 @@ export interface Prefs {
   music: number;
   haptics: boolean;
   motion: MotionPref;
+  /** The bomb-drop cutscene before a match. */
+  intro: boolean;
   orientation: OrientationPref;
   /** Names for local seats, indexed by seat. Sparse and short by design — an
    *  empty entry means "no name given", which falls back to Player N rather
@@ -49,13 +60,22 @@ export const MAX_NAME_LENGTH = 12;
 /** Online names get a little more room than local seats: they sit on a
  *  leaderboard rather than in a HUD pill. */
 export const MAX_CALLSIGN_LENGTH = 16;
-const MAX_SEATS = 6;
+/** Pass and play takes up to ten people round one phone or tablet. */
+export const MAX_SEATS = 10;
+/** Bounds on a custom board. The screen sets the real upper limit (see
+ *  customLimits in main.ts); these only keep a stored value sane. */
+export const CUSTOM_MIN = 4;
+export const CUSTOM_MAX = 24;
 
 const STORAGE_KEY = 'reacton.prefs.v1';
 
 const DEFAULTS: Prefs = {
   mode: DEFAULT_MODE,
   boardSize: 'medium',
+  customBoard: false,
+  customRows: 11,
+  customCols: 6,
+  customAuto: true,
   players: 2,
   orbStyle: 'dots',
   muted: false,
@@ -65,6 +85,7 @@ const DEFAULTS: Prefs = {
   music: 0.45,
   haptics: true,
   motion: 'auto',
+  intro: true,
   orientation: 'auto',
   names: [],
   callsign: '',
@@ -94,6 +115,11 @@ function readNames(value: unknown): string[] {
     );
 }
 
+function dim(value: unknown, fallback: number): number {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? Math.min(CUSTOM_MAX, Math.max(CUSTOM_MIN, n)) : fallback;
+}
+
 function pick<T extends string>(value: unknown, allowed: T[], fallback: T): T {
   return typeof value === 'string' && (allowed as string[]).includes(value) ? (value as T) : fallback;
 }
@@ -107,13 +133,18 @@ function read(): Prefs {
     return {
       mode: pick(parsed.mode, Object.keys(GAME_MODES) as GameModeKey[], DEFAULTS.mode),
       boardSize: pick(parsed.boardSize, BOARD_SIZE_KEYS, DEFAULTS.boardSize),
-      players: Number.isFinite(players) ? Math.min(6, Math.max(2, Math.round(players))) : DEFAULTS.players,
+      customBoard: parsed.customBoard === true,
+      customRows: dim(parsed.customRows, DEFAULTS.customRows),
+      customCols: dim(parsed.customCols, DEFAULTS.customCols),
+      customAuto: parsed.customAuto !== false,
+      players: Number.isFinite(players) ? Math.min(MAX_SEATS, Math.max(2, Math.round(players))) : DEFAULTS.players,
       orbStyle: pick(parsed.orbStyle, ORB_STYLE_KEYS, DEFAULTS.orbStyle),
       muted: parsed.muted === true,
       volume: level(parsed.volume, DEFAULTS.volume),
       music: level(parsed.music, DEFAULTS.music),
       haptics: parsed.haptics !== false,
       motion: pick(parsed.motion, MOTION_KEYS, DEFAULTS.motion),
+      intro: parsed.intro !== false,
       orientation: pick(parsed.orientation, ORIENTATION_KEYS, DEFAULTS.orientation),
       names: readNames(parsed.names),
       callsign:

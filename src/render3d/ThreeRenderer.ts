@@ -1,11 +1,13 @@
 import {
   ACESFilmicToneMapping,
   AdditiveBlending,
+  BoxGeometry,
   BufferGeometry,
   Clock,
   Color,
   DirectionalLight,
   DoubleSide,
+  EdgesGeometry,
   Float32BufferAttribute,
   Group,
   HemisphereLight,
@@ -33,7 +35,8 @@ import {
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import gsap from 'gsap';
 import type { GameEngine } from '../game/GameEngine';
-import type { CellKind, MoveEvent } from '../game/types';
+import type { CellEffect, CellKind, MoveEvent } from '../game/types';
+import { POWERS, type PowerKey } from '../game/powers';
 import { layoutFor } from '../render/orbLayout';
 import { BOARD_BG_BOTTOM, CELL_IDLE, GRID_LINE, type ColorTheme } from '../render/theme';
 import { orbSurfaceTexture } from './orbSurfaceTexture';
@@ -48,7 +51,8 @@ import {
   type GraphicsDetail,
 } from './quality';
 import { currentAutoTier, getGraphics, onGraphicsChange, resolveDetail, setGraphics } from './graphics';
-import { EXPLOSION_SPIN_UP_MS, waveSpeed } from './timing';
+import { waveSpeed } from './timing';
+import { CAMERA_TILT, framedSize, swapDims } from '../game/boardFit';
 
 export type OrbStyle = 'dots' | 'emoji';
 
@@ -94,16 +98,6 @@ const CELL_SIZE = 1;
 const TILE_HEIGHT = 0.14;
 const ORB_RADIUS = 0.245;
 const ORB_SPREAD = 0.5;
-/** The camera leans back this far from straight overhead. Straight down, an
- *  orthographic board has no depth cue at all — an orb dropping in, a tile
- *  springing, a particle bouncing are all invisible, because each is motion
- *  along the one axis the camera looks down. A modest lean shows the tile
- *  sides and every vertical motion while costing rows only ~7% of their
- *  height, which keeps every cell as easy to tap as it was. */
-const CAMERA_TILT = (21 * Math.PI) / 180;
-/** World-space breathing room kept around the lattice so the substrate's
- *  corner brackets and edge tick marks are never cropped by the camera fit. */
-const BOARD_MARGIN = 0.3;
 /** How hard the substrate plate glows in the active player's colour.
  *
  *  Very low, and lower than it looks like it should be: the plate shows through
@@ -113,7 +107,6 @@ const BOARD_MARGIN = 0.3;
  *  particles; this is a tint you notice without looking at it. */
 const PLATE_TURN_GLOW = 0.014;
 
-export { EXPLOSION_SPIN_UP_MS } from './timing';
 
 export class ThreeRenderer {
   private engine: GameEngine;
@@ -183,6 +176,13 @@ export class ThreeRenderer {
   private fx!: Fx;
   /** performance.now() for the frame being drawn. */
   private nowMs = 0;
+  /** 0 to 1 while the winning takeover overloads the board (see finale()). */
+  private heat = 0;
+  private finaleTl: gsap.core.Timeline | null = null;
+  private finaleRestore: (() => void) | null = null;
+  private finaleDone: (() => void) | null = null;
+  /** Bumped to stop a running takeover's drop-and-blast loop. */
+  private finaleRun = 0;
   private haloGeo = new PlaneGeometry(CELL_SIZE * 1.18, CELL_SIZE * 1.18);
   /** Outline around the cell the last move was played on, so a player who
    *  looked away — or is passing the phone — can see what just happened. */
@@ -205,6 +205,17 @@ export class ThreeRenderer {
     depthWrite: false,
     side: DoubleSide,
   });
+
+  /** Ice blocks and shield domes standing on cells, keyed kind:row:col. */
+  private effectViews = new Map<string, { group: Group; kind: CellEffect['kind']; mats: (MeshBasicMaterial | LineBasicMaterial)[] }>();
+  private iceGeo = new BoxGeometry(CELL_SIZE * 0.9, 0.62, CELL_SIZE * 0.9);
+  private iceEdges = new EdgesGeometry(this.iceGeo);
+  private domeGeo = new SphereGeometry(CELL_SIZE * 0.44, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+  private domeWireGeo = new SphereGeometry(CELL_SIZE * 0.445, 10, 4, 0, Math.PI * 2, 0, Math.PI / 2);
+  /** Outlined cells for aiming a power: where it can go, and where it will hit. */
+  private markSets = new Map<string, { meshes: Mesh[]; mat: MeshBasicMaterial }>();
+  private markGeo = new RingGeometry(CELL_SIZE * 0.6, CELL_SIZE * 0.68, 4, 1);
+  private markFillGeo = new PlaneGeometry(CELL_SIZE * 0.86, CELL_SIZE * 0.86);
 
   private onCellTap: (row: number, col: number) => void = () => {};
   /** The cell under the cursor, or null. Mouse only — a finger has no hover
@@ -334,10 +345,18 @@ export class ThreeRenderer {
     return renderer;
   }
 
+  /** Stops drawing while something opaque covers the board (the victory
+   *  cinematic), so two WebGL scenes are never both rendering. */
+  private suspended = false;
+  setSuspended(on: boolean) {
+    this.suspended = on;
+  }
+
   private startLoop() {
     cancelAnimationFrame(this.raf);
     const loop = (now: number) => {
       this.raf = requestAnimationFrame(loop);
+      if (this.suspended) return;
       const settings = getGraphics();
       // Frame-rate cap: skip the vsync ticks in between. The 2ms slack keeps
       // a 60 cap on a 60Hz screen from dropping frames to timer jitter.
@@ -396,8 +415,18 @@ export class ThreeRenderer {
   }
 
   /** Re-reads the settings and changes whatever differs, on the live board. */
+  /** Whether held cells are tinted in their owner's colour (Settings). */
+  private get cellColorOn(): boolean {
+    return getGraphics().cellColor;
+  }
+  private lastCellColor = getGraphics().cellColor;
+
   private applyGraphics() {
     if (!this.renderer) return;
+    if (this.cellColorOn !== this.lastCellColor) {
+      this.lastCellColor = this.cellColorOn;
+      this.syncToEngine();
+    }
     const prev = this.gfx;
     const next = this.resolveGfx();
     this.gfx = next;
@@ -819,6 +848,16 @@ export class ThreeRenderer {
   }
 
   /** Straight-down orthographic camera, exact-fit to the board so the grid fills the screen. */
+  /** Shows the board turned a quarter on its side. Only the camera moves, so
+   *  taps, animations and the game itself are unaffected. */
+  setTurned(on: boolean) {
+    if (on === this.turned) return;
+    this.turned = on;
+    this.layout();
+    this.markBusy(500);
+  }
+  private turned = false;
+
   private layout() {
     const w = this.host.clientWidth;
     const h = this.host.clientHeight;
@@ -831,10 +870,6 @@ export class ThreeRenderer {
     this.renderer.setPixelRatio(pixelRatioFor(this.gfx, this.densityCap()));
     this.renderer.setSize(w, h, false);
 
-    const rows = this.engine.rows;
-    const cols = this.engine.cols;
-    const boardW = cols * CELL_SIZE;
-    const boardD = rows * CELL_SIZE;
     const aspect = w / h;
 
     // Absolute rather than proportional padding, so the substrate's corner
@@ -843,8 +878,9 @@ export class ThreeRenderer {
     // into the frame by their height times its sine.
     const cos = Math.cos(CAMERA_TILT);
     const sin = Math.sin(CAMERA_TILT);
-    const targetHalfW = boardW / 2 + BOARD_MARGIN;
-    const targetHalfH = (boardD / 2 + BOARD_MARGIN) * cos + 0.32 * sin;
+    const framed = framedSize(this.turned ? swapDims(this.engine) : this.engine);
+    const targetHalfW = framed.w / 2;
+    const targetHalfH = framed.h / 2;
     let halfW: number;
     let halfH: number;
     if (targetHalfW / aspect > targetHalfH) {
@@ -864,11 +900,23 @@ export class ThreeRenderer {
     // Aimed a touch above the plate so the orbs standing on the far row are
     // centred along with the tiles, rather than the tiles alone.
     const lift = 0.16 * sin;
-    this.camera.position.set(0, 12 * cos + lift, 12 * sin);
+    if (this.turned) {
+      this.camera.up.set(-1, 0, 0);
+      this.camera.position.set(12 * sin, 12 * cos + lift, 0);
+    } else {
+      this.camera.up.set(0, 0, -1);
+      this.camera.position.set(0, 12 * cos + lift, 12 * sin);
+    }
     this.camera.lookAt(0, lift, 0);
     this.camera.zoom = 1;
     this.camera.updateProjectionMatrix();
     this.baseCameraPos.copy(this.camera.position);
+  }
+
+  /** Where a cell's orbs rest. Unlike cellPos, a fresh vector that does not
+   *  move while the cluster is being animated. */
+  private homeOf(r: number, c: number): Vector3 {
+    return new Vector3((c - (this.engine.cols - 1) / 2) * CELL_SIZE, TILE_HEIGHT, (r - (this.engine.rows - 1) / 2) * CELL_SIZE);
   }
 
   private cellPos(r: number, c: number): Vector3 {
@@ -944,7 +992,9 @@ export class ThreeRenderer {
     }
 
     view.tile.material =
-      state.owner !== null ? this.getTileMaterial(state.owner) : this.materialForKind(this.engine.kindAt(r, c));
+      state.owner !== null && this.cellColorOn
+        ? this.getTileMaterial(state.owner)
+        : this.materialForKind(this.engine.kindAt(r, c));
     // Fresh children means any in-flight explosion animation for this cell is
     // over — hand control of these orbs back to the idle orbit in tick().
     view.orbGroup.userData.exploding = false;
@@ -955,7 +1005,7 @@ export class ThreeRenderer {
     if (nearCritical) view.criticalRing.material = this.getRingMaterial(state.owner!);
     if (state.owner !== null && state.orbs > 0) {
       view.haloMat.color.setHex(this.colorOf(state.owner).base);
-      if (this.gfx.glow) view.halo.visible = true;
+      if (this.gfx.glow && this.cellColorOn) view.halo.visible = true;
     }
 
     if (state.owner === null || state.orbs <= 0) {
@@ -1019,9 +1069,11 @@ export class ThreeRenderer {
         this.drawCell(r, c);
       }
     }
+    this.syncEffects();
   }
 
   resetVisual() {
+    this.endFinale();
     for (let r = 0; r < this.engine.rows; r++) {
       for (let c = 0; c < this.engine.cols; c++) {
         this.renderState[r][c] = { owner: null, orbs: 0 };
@@ -1103,7 +1155,14 @@ export class ThreeRenderer {
     this.nowMs = performance.now();
     this.t += dt * 60;
     this.fx.update(dt);
+    for (const v of this.effectViews.values()) {
+      if (v.kind !== 'shield') continue;
+      const spin = v.group.getObjectByName('spin');
+      if (spin) spin.rotation.y += dt * 0.8;
+      (v.mats[0] as MeshBasicMaterial).opacity = 0.12 + 0.06 * Math.sin(this.t * 0.08);
+    }
     const boostDecay = Math.exp(-dt * 5.5);
+    const glowOn = this.gfx.glow && this.cellColorOn;
     for (let r = 0; r < this.engine.rows; r++) {
       for (let c = 0; c < this.engine.cols; c++) {
         const state = this.renderState[r][c];
@@ -1111,7 +1170,7 @@ export class ThreeRenderer {
         const owned = state.owner !== null && state.orbs > 0;
         // Halo: a resting glow that grows with how full the cell is, plus any
         // capture flare still decaying. An empty cell keeps only the flare.
-        view.haloBoost = this.gfx.glow ? view.haloBoost * boostDecay : 0;
+        view.haloBoost = glowOn ? view.haloBoost * boostDecay : 0;
         if (view.haloBoost < 0.01) view.haloBoost = 0;
         if (!owned && view.haloBoost === 0) {
           if (view.halo.visible) view.halo.visible = false;
@@ -1121,7 +1180,7 @@ export class ThreeRenderer {
         const fill = owned ? Math.min(1, state.orbs / Math.max(1, massHere)) : 0;
         const hot = owned && state.orbs >= massHere - 1;
         const pulse = hot ? 0.5 + 0.5 * Math.sin(this.t * 0.22 + r * 1.7 + c) : 0;
-        if (this.gfx.glow) {
+        if (glowOn) {
           view.halo.visible = true;
           view.haloMat.opacity = Math.min(1, 0.16 + fill * 0.34 + pulse * 0.28 + view.haloBoost);
           const hs = 0.85 + fill * 0.25 + pulse * 0.1 + view.haloBoost * 0.3;
@@ -1151,7 +1210,7 @@ export class ThreeRenderer {
         // While a cell is mid-explosion its orbs are driven by GSAP tweens;
         // don't fight them for control of position/rotation.
         if (!view.orbGroup.userData.exploding) {
-          this.updateOrbits(view.orbGroup, dt * 60, nearCritical ? 3.6 : 1, nearCritical ? 0.022 : 0);
+          this.updateOrbits(view.orbGroup, dt * 60, (nearCritical ? 3.6 : 1) * (1 + this.heat * 3), (nearCritical ? 0.022 : 0) + this.heat * 0.035);
         }
 
         if (animating) {
@@ -1267,14 +1326,22 @@ export class ThreeRenderer {
     // are applied, with the 1-based depth reached so far — a caller can drive
     // a live chain counter from it, and spot the exact moment an opponent's
     // last orb disappears without waiting for the rest of the cascade.
-    // `onBlast` fires at the instant a wave actually detonates (after its
-    // wind-up), which is where the boom and the haptic belong.
+    // `onBlast` fires at the instant a wave detonates, which is where the boom
+    // and the haptic belong.
     let i = 0;
     while (i < events.length) {
       const ev = events[i];
       if (ev.type === 'place') {
         onEventStart?.(ev);
-        await this.animatePlace(ev.row, ev.col, ev.player, ev.orbs);
+        if (events[i + 1]?.type === 'explode') {
+          // The orb that sets a cell off never lands: the tap is the blast.
+          // Dropping it in first made every burst wait out the landing.
+          this.renderState[ev.row][ev.col] = { owner: ev.player, orbs: ev.orbs };
+          this.drawCell(ev.row, ev.col);
+          this.markLastMove(ev.row, ev.col, this.colorOf(ev.player).base);
+        } else {
+          await this.animatePlace(ev.row, ev.col, ev.player, ev.orbs);
+        }
         i++;
       } else if (ev.type === 'explode') {
         const wave = ev.wave;
@@ -1286,11 +1353,310 @@ export class ThreeRenderer {
         onEventStart?.(batch[0]);
         const captured = await this.animateExplodeWave(batch, waveSpeed(wave), () => onBlast?.(wave, batch.length));
         onWaveSettled?.(wave + 1, batch.length, captured);
+      } else if (ev.type === 'usePower' || ev.type === 'surge' || ev.type === 'steal' || ev.type === 'blackhole' || ev.type === 'effect') {
+        onEventStart?.(ev);
+        await this.animatePower(ev);
+        i++;
       } else {
         onEventStart?.(ev);
         i++;
       }
     }
+    // Freezes and shields that ran out, or that a steal or a black hole wiped.
+    this.syncEffects();
+  }
+
+  // ---------- powers ----------
+  private powerColor(power: PowerKey): number {
+    return new Color(POWERS[power].color).getHex();
+  }
+
+  private async animatePower(ev: Extract<MoveEvent, { type: 'usePower' | 'surge' | 'steal' | 'blackhole' | 'effect' }>) {
+    const wait = (s: number) => new Promise<void>((resolve) => gsap.delayedCall(s, resolve));
+    switch (ev.type) {
+      case 'usePower': {
+        const color = this.powerColor(ev.power);
+        if (ev.row === undefined || ev.col === undefined) {
+          // Time Warp: no cell, so the whole board takes the hit.
+          const centre = new Vector3(0, TILE_HEIGHT, 0);
+          const reach = Math.max(this.engine.rows, this.engine.cols) * CELL_SIZE * 0.75;
+          this.fx.ring(centre, color, reach, 0.9);
+          this.fx.ring(centre, color, reach * 0.6, 0.7);
+          this.fx.flash(centre.clone().setY(1), color, 4);
+          punchCamera(this.camera, 0.05);
+          await wait(0.55);
+          return;
+        }
+        const p = this.homeOf(ev.row, ev.col);
+        await this.chargeIn(p, color);
+        if (ev.power === 'bomb') {
+          // The cell fills to bursting, then the blast that follows takes it.
+          const state = this.renderState[ev.row][ev.col];
+          state.orbs = Math.max(state.orbs, this.engine.criticalMass(ev.row, ev.col));
+          this.drawCell(ev.row, ev.col);
+          const view = this.cells[ev.row][ev.col];
+          view.haloBoost = 1;
+          this.holdForAnimation(view, 260);
+          gsap.fromTo(view.orbGroup.scale, { x: 0.6, y: 0.6, z: 0.6 }, { x: 1.25, y: 1.25, z: 1.25, duration: 0.22, ease: 'back.out(3)' });
+          shakeCamera(this.camera, this.baseCameraPos, 0.08);
+          await wait(0.24);
+        }
+        return;
+      }
+      case 'surge': {
+        const color = this.powerColor('surge');
+        ev.cells.forEach((cell, k) => {
+          gsap.delayedCall(k * 0.05, () => {
+            this.renderState[cell.row][cell.col] = { owner: ev.player, orbs: cell.orbs };
+            this.drawCell(cell.row, cell.col);
+            const view = this.cells[cell.row][cell.col];
+            const p = this.cellPos(cell.row, cell.col);
+            view.haloBoost = 1;
+            this.holdForAnimation(view, 520);
+            view.orbGroup.scale.set(0.5, 1.6, 0.5);
+            gsap.to(view.orbGroup.scale, { x: 1, y: 1, z: 1, duration: 0.5, ease: 'elastic.out(1.2, 0.4)' });
+            this.fx.ring(p, color, CELL_SIZE * 0.7, 0.4);
+            this.fx.burst(p.clone().setY(p.y + ORB_RADIUS), color, 8, 0.7);
+          });
+        });
+        await wait(0.12 + ev.cells.length * 0.05 + 0.28);
+        return;
+      }
+      case 'steal': {
+        const color = this.powerColor('steal');
+        const view = this.cells[ev.row][ev.col];
+        const p = this.cellPos(ev.row, ev.col);
+        gsap.fromTo(view.tile.rotation, { y: 0 }, { y: Math.PI, duration: 0.5, ease: 'power3.inOut', onComplete: () => view.tile.rotation.set(0, 0, 0) });
+        await wait(0.22);
+        this.renderState[ev.row][ev.col].owner = ev.player;
+        this.drawCell(ev.row, ev.col);
+        view.haloBoost = 1;
+        this.fx.ring(p, color, CELL_SIZE * 0.9, 0.45);
+        this.fx.ring(p, this.colorOf(ev.player).base, CELL_SIZE * 0.6, 0.35);
+        this.fx.burst(p.clone().setY(p.y + ORB_RADIUS), color, 12, 0.8);
+        await wait(0.3);
+        return;
+      }
+      case 'blackhole': {
+        await this.animateBlackHole(ev.cells);
+        return;
+      }
+      case 'effect': {
+        const e = ev.effect;
+        const p = this.cellPos(e.row, e.col);
+        const color = this.powerColor(e.kind);
+        this.syncEffects(e);
+        this.fx.ring(p, color, CELL_SIZE * 0.85, 0.45);
+        this.fx.burst(p.clone().setY(p.y + 0.3), color, 14, 0.6);
+        await wait(0.42);
+        return;
+      }
+    }
+  }
+
+  /** A ring of the power's colour collapsing onto a cell, and a strike of light. */
+  private async chargeIn(p: Vector3, color: number) {
+    const mat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: DoubleSide, blending: AdditiveBlending });
+    const ring = new Mesh(this.markGeo, mat);
+    ring.rotation.set(-Math.PI / 2, 0, Math.PI / 4);
+    ring.position.set(p.x, TILE_HEIGHT + 0.02, p.z);
+    ring.scale.set(3.2, 3.2, 1);
+    ring.renderOrder = 6;
+    this.fxGroup.add(ring);
+    const beamMat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, blending: AdditiveBlending });
+    const beam = new Mesh(this.markFillGeo, beamMat);
+    beam.position.set(p.x, TILE_HEIGHT + 0.03, p.z);
+    beam.rotation.x = -Math.PI / 2;
+    beam.renderOrder = 6;
+    this.fxGroup.add(beam);
+    await new Promise<void>((resolve) => {
+      gsap.timeline({ onComplete: resolve })
+        .to(mat, { opacity: 1, duration: 0.12 })
+        .to(ring.scale, { x: 0.9, y: 0.9, duration: 0.32, ease: 'power3.in' }, 0)
+        .to(beamMat, { opacity: 0.85, duration: 0.3, ease: 'power2.in' }, 0)
+        .add(() => {
+          this.fx.flash(p.clone().setY(p.y + 0.4), color, 1.8);
+          this.fx.burst(p.clone().setY(p.y + 0.2), color, 16, 0.9);
+          punchCamera(this.camera, 0.025);
+        });
+    });
+    gsap.to([mat, beamMat], {
+      opacity: 0,
+      duration: 0.3,
+      onComplete: () => {
+        this.fxGroup.remove(ring, beam);
+        mat.dispose();
+        beamMat.dispose();
+      },
+    });
+  }
+
+  /** Every orb in the area is pulled into a dark core and gone. */
+  private async animateBlackHole(cells: { row: number; col: number }[]) {
+    const color = this.powerColor('blackhole');
+    const sum = cells.reduce((a, c) => a.add(this.homeOf(c.row, c.col)), new Vector3());
+    const centre = sum.multiplyScalar(1 / Math.max(1, cells.length));
+    const coreMat = new MeshBasicMaterial({ map: haloTexture(), color: 0x000000, transparent: true, opacity: 0, depthWrite: false });
+    const core = new Mesh(this.markFillGeo, coreMat);
+    core.rotation.x = -Math.PI / 2;
+    core.position.set(centre.x, TILE_HEIGHT + 0.05, centre.z);
+    core.renderOrder = 7;
+    core.scale.set(0.2, 0.2, 1);
+    // A violet glow under the dark core, so the hole reads on a dark board.
+    const glowMat = new MeshBasicMaterial({ map: haloTexture(), color, transparent: true, opacity: 0, depthWrite: false, blending: AdditiveBlending });
+    const glow = new Mesh(this.markFillGeo, glowMat);
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.set(centre.x, TILE_HEIGHT + 0.04, centre.z);
+    glow.renderOrder = 6;
+    glow.scale.set(4.6, 4.6, 1);
+    // Two arcs wound the same way: a vortex rather than a ring.
+    const swirlMat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: DoubleSide, blending: AdditiveBlending });
+    const arcGeo = new RingGeometry(CELL_SIZE * 0.42, CELL_SIZE * 0.5, 40, 1, 0, Math.PI * 0.9);
+    const swirl = new Group();
+    for (let k = 0; k < 3; k++) {
+      const arc = new Mesh(arcGeo, swirlMat);
+      arc.rotation.z = (k * Math.PI * 2) / 3;
+      arc.scale.setScalar(1 - k * 0.18);
+      arc.renderOrder = 8;
+      swirl.add(arc);
+    }
+    swirl.rotation.x = -Math.PI / 2;
+    swirl.position.set(centre.x, TILE_HEIGHT + 0.06, centre.z);
+    this.fxGroup.add(glow, core, swirl);
+    gsap.to(glowMat, { opacity: 0.9, duration: 0.25 });
+    gsap.to(coreMat, { opacity: 0.92, duration: 0.25 });
+    gsap.to(core.scale, { x: 3.4, y: 3.4, duration: 0.35, ease: 'back.out(1.6)' });
+    gsap.to(swirlMat, { opacity: 1, duration: 0.2 });
+    gsap.fromTo(swirl.scale, { x: 3.2, y: 3.2 }, { x: 0.4, y: 0.4, duration: 0.85, ease: 'power2.in' });
+    gsap.to(swirl.rotation, { z: -Math.PI * 6, duration: 0.85, ease: 'power1.in' });
+    shakeCamera(this.camera, this.baseCameraPos, 0.1);
+
+    await new Promise<void>((resolve) => gsap.delayedCall(0.2, resolve));
+    for (const c of cells) {
+      const view = this.cells[c.row][c.col];
+      if (this.renderState[c.row][c.col].orbs <= 0) continue;
+      const home = this.homeOf(c.row, c.col);
+      view.orbGroup.userData.exploding = true;
+      this.holdForAnimation(view, 700);
+      gsap.to(view.orbGroup.position, { x: centre.x, z: centre.z, y: TILE_HEIGHT + 0.1, duration: 0.5, ease: 'power3.in' });
+      gsap.to(view.orbGroup.scale, { x: 0.05, y: 0.05, z: 0.05, duration: 0.5, ease: 'power3.in', onComplete: () => {
+        view.orbGroup.position.copy(home);
+      } });
+      gsap.to(view.orbGroup.rotation, { y: Math.PI * 3, duration: 0.5, ease: 'power2.in' });
+    }
+    await new Promise<void>((resolve) => gsap.delayedCall(0.55, resolve));
+    for (const c of cells) {
+      const view = this.cells[c.row][c.col];
+      gsap.killTweensOf(view.orbGroup.position);
+      gsap.killTweensOf(view.orbGroup.scale);
+      gsap.killTweensOf(view.orbGroup.rotation);
+      view.orbGroup.position.copy(this.homeOf(c.row, c.col));
+      this.renderState[c.row][c.col] = { owner: null, orbs: 0 };
+      this.drawCell(c.row, c.col);
+      view.haloBoost = 0;
+    }
+    this.fx.flash(centre.clone().setY(0.5), color, 2.6);
+    this.fx.ring(centre, color, CELL_SIZE * 2, 0.5);
+    punchCamera(this.camera, 0.04);
+    gsap.to([coreMat, swirlMat, glowMat], {
+      opacity: 0,
+      duration: 0.35,
+      onComplete: () => {
+        this.fxGroup.remove(core, swirl, glow);
+        coreMat.dispose();
+        swirlMat.dispose();
+        glowMat.dispose();
+        arcGeo.dispose();
+      },
+    });
+    gsap.to(core.scale, { x: 0.1, y: 0.1, duration: 0.35, ease: 'power2.in' });
+    await new Promise<void>((resolve) => gsap.delayedCall(0.2, resolve));
+  }
+
+  /**
+   * Puts ice on frozen cells and domes on shielded ones, exactly as the engine
+   * has them. `fresh` is an effect that has only just been cast, which gets
+   * its entrance.
+   */
+  syncEffects(fresh?: CellEffect) {
+    const live = this.engine.powers?.effects ?? [];
+    const want = new Set(live.map((e) => `${e.kind}:${e.row}:${e.col}`));
+    if (fresh) want.add(`${fresh.kind}:${fresh.row}:${fresh.col}`);
+    for (const [key, v] of this.effectViews) {
+      if (want.has(key)) continue;
+      this.effectViews.delete(key);
+      const mats = v.mats;
+      gsap.to(v.group.scale, { x: 1.25, y: 0.01, z: 1.25, duration: 0.3, ease: 'power2.in', onComplete: () => {
+        this.boardGroup.remove(v.group);
+        mats.forEach((m) => m.dispose());
+      } });
+    }
+    for (const key of want) {
+      if (this.effectViews.has(key)) continue;
+      const [kind, rs, cs] = key.split(':');
+      const r = Number(rs), c = Number(cs);
+      if (!this.cells[r]?.[c]) continue;
+      const p = this.homeOf(r, c);
+      const group = new Group();
+      group.position.set(p.x, TILE_HEIGHT, p.z);
+      const mats: (MeshBasicMaterial | LineBasicMaterial)[] = [];
+      if (kind === 'freeze') {
+        const ice = new MeshBasicMaterial({ color: 0x4fc8ff, transparent: true, opacity: 0.36, depthWrite: false });
+        const edge = new LineBasicMaterial({ color: 0xa8ecff, transparent: true, opacity: 0.9 });
+        const block = new Mesh(this.iceGeo, ice);
+        block.position.y = 0.31;
+        block.renderOrder = 9;
+        const lines = new LineSegments(this.iceEdges, edge);
+        lines.position.y = 0.31;
+        lines.renderOrder = 10;
+        group.add(block, lines);
+        mats.push(ice, edge);
+      } else {
+        // Kept faint: the orbs underneath must stay readable through it.
+        const dome = new MeshBasicMaterial({ color: 0x2fd46a, transparent: true, opacity: 0.16, depthWrite: false, side: DoubleSide });
+        const wire = new MeshBasicMaterial({ color: 0x5df08a, transparent: true, opacity: 0.45, wireframe: true, depthWrite: false });
+        const shell = new Mesh(this.domeGeo, dome);
+        const mesh = new Mesh(this.domeWireGeo, wire);
+        shell.renderOrder = 9;
+        mesh.renderOrder = 10;
+        mesh.name = 'spin';
+        group.add(shell, mesh);
+        mats.push(dome, wire);
+      }
+      this.boardGroup.add(group);
+      this.effectViews.set(key, { group, kind: kind as CellEffect['kind'], mats });
+      group.scale.set(0.01, 0.01, 0.01);
+      gsap.to(group.scale, { x: 1, y: 1, z: 1, duration: 0.45, ease: 'back.out(2.2)' });
+    }
+    this.markBusy(500);
+  }
+
+  /** Lights a set of cells in one colour; null or [] clears the set. */
+  setMarks(name: 'targets' | 'preview', cells: { row: number; col: number }[] | null, color = 0xffffff) {
+    let set = this.markSets.get(name);
+    if (!set) {
+      const mat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: DoubleSide, blending: AdditiveBlending });
+      set = { meshes: [], mat };
+      this.markSets.set(name, set);
+    }
+    gsap.killTweensOf(set.mat);
+    for (const m of set.meshes) this.boardGroup.remove(m);
+    set.meshes = [];
+    if (!cells || !cells.length) return;
+    set.mat.color.setHex(color);
+    const fill = name === 'preview';
+    for (const cell of cells) {
+      const p = this.homeOf(cell.row, cell.col);
+      const mesh = new Mesh(fill ? this.markFillGeo : this.markGeo, set.mat);
+      mesh.rotation.set(-Math.PI / 2, 0, fill ? 0 : Math.PI / 4);
+      mesh.position.set(p.x, TILE_HEIGHT + (fill ? 0.02 : 0.014), p.z);
+      mesh.renderOrder = 5;
+      this.boardGroup.add(mesh);
+      set.meshes.push(mesh);
+    }
+    set.mat.opacity = fill ? 0.5 : 0.95;
+    gsap.to(set.mat, { opacity: fill ? 0.22 : 0.35, duration: 0.6, ease: 'sine.inOut', yoyo: true, repeat: -1 });
+    this.markBusy(400);
   }
 
   /** An orb dropped in from above: falls, squashes on impact, and springs
@@ -1330,74 +1696,21 @@ export class ThreeRenderer {
     });
   }
 
-  /** Exploding cells wind up before they blast: the cluster strains outward
-   *  while each orb tumbles on all three axes at its own random rate, so no
-   *  two explosions — or two orbs in one cluster — ever look identical.
-   *  `speed` shortens the wind-up deep into a cascade. */
-  private spinUp(batch: Extract<MoveEvent, { type: 'explode' }>[], speed: number): Promise<void> {
-    const promises: Promise<void>[] = [];
-    const base = EXPLOSION_SPIN_UP_MS / 1000 / speed;
-    for (const ev of batch) {
-      const view = this.cells[ev.row][ev.col];
-      // Hand control of these orbs from the idle orbit over to the tweens
-      // below; drawCell clears this once the cell is rebuilt post-blast.
-      view.orbGroup.userData.exploding = true;
-      gsap.killTweensOf(view.orbGroup.scale);
-      this.holdForAnimation(view, base * 1500 + 400);
-      const scaleTarget = 1.3 + Math.random() * 0.35;
-      const scaleDuration = base * (0.85 + Math.random() * 0.3);
-
-      promises.push(
-        new Promise<void>((resolve) => {
-          gsap.to(view.orbGroup.scale, {
-            x: scaleTarget,
-            y: scaleTarget * 0.85,
-            z: scaleTarget,
-            duration: scaleDuration,
-            ease: 'power2.in',
-            onComplete: () => resolve(),
-          });
-        })
-      );
-
-      for (const child of view.orbGroup.children) {
-        if (!(child instanceof Mesh)) continue;
-        const spinDuration = base * (0.8 + Math.random() * 0.5);
-        const rot = { x: child.rotation.x, y: child.rotation.y, z: child.rotation.z };
-        const targetX = rot.x + (Math.random() * 2 - 1) * (1.5 + Math.random() * 3.5) * Math.PI;
-        const targetY = rot.y + (Math.random() * 2 - 1) * (1.5 + Math.random() * 3.5) * Math.PI;
-        const targetZ = rot.z + (Math.random() * 2 - 1) * (1.5 + Math.random() * 3.5) * Math.PI;
-        promises.push(
-          new Promise<void>((resolve) => {
-            gsap.to(rot, {
-              x: targetX,
-              y: targetY,
-              z: targetZ,
-              duration: spinDuration,
-              ease: 'power2.in',
-              onUpdate: () => child.rotation.set(rot.x, rot.y, rot.z),
-              onComplete: () => resolve(),
-            });
-          })
-        );
-      }
-    }
-    return Promise.all(promises).then(() => undefined);
-  }
-
   private async animateExplodeWave(
     batch: Extract<MoveEvent, { type: 'explode' }>[],
     speed: number,
-    onBlast: () => void
+    onBlast: () => void,
+    punch = true
   ): Promise<number> {
-    await this.spinUp(batch, speed);
+    // No wind-up: a cell that reaches critical mass goes that same frame, so a
+    // full cluster is never seen sitting there waiting.
     onBlast();
     // Shake grows with both the width of this wave and how deep into the chain
     // it is, so a long cascade escalates instead of flatlining at wave two.
     const depth = batch[0].wave;
     const amount = Math.min(0.22, 0.06 + batch.length * 0.014 + depth * 0.01);
     shakeCamera(this.camera, this.baseCameraPos, amount);
-    if (batch.length >= 3 || depth >= 4) punchCamera(this.camera, Math.min(0.045, 0.015 + batch.length * 0.004));
+    if (punch && (batch.length >= 3 || depth >= 4)) punchCamera(this.camera, Math.min(0.045, 0.015 + batch.length * 0.004));
 
     const travelPromises: Promise<void>[] = [];
     for (const ev of batch) {
@@ -1426,6 +1739,12 @@ export class ThreeRenderer {
       // The clustered orbs physically detach here — hide the sitting cluster
       // and let individually positioned projectiles take over from exactly
       // where each one sat.
+      // `exploding` keeps the idle motion off this cell until drawCell rebuilds
+      // it; any landing still playing here is cut short.
+      view.orbGroup.userData.exploding = true;
+      gsap.killTweensOf(view.orbGroup.position);
+      gsap.killTweensOf(view.orbGroup.scale);
+      view.orbGroup.position.y = TILE_HEIGHT;
       view.orbGroup.scale.set(1, 1, 1);
       view.orbGroup.rotation.set(0, 0, 0);
       for (const child of view.orbGroup.children) child.visible = false;
@@ -1521,7 +1840,209 @@ export class ThreeRenderer {
     }
   }
 
+  /**
+   * The winning takeover, played once the winning cascade has settled: the
+   * board keeps playing itself. Orbs drop onto random cells like moves, every
+   * cell that reaches critical mass blows with the real blast, its orbs flying
+   * into its neighbours, and the drops come faster and faster, so the board
+   * ends up one chain reaction feeding the next. Meanwhile the camera slowly
+   * pulls back to show all of it and the orbs heat from the winner's colour to
+   * white. Visual only; the engine is untouched.
+   *
+   * Resolves at the peak. `onWhite` fires a little before that, for the
+   * screen's white-out; `onWave` for every wave of blasts and `onDrop` for
+   * every batch of drops, for sound.
+   */
+  finale(
+    playerId: number,
+    o: {
+      onWave?: (wave: number, cells: number, heat: number) => void;
+      onDrop?: (count: number, heat: number) => void;
+      onOverload?: (seconds: number) => void;
+      onWhite?: () => void;
+    } = {}
+  ): Promise<void> {
+    this.endFinale();
+    const run = this.finaleRun;
+    const rows = this.engine.rows;
+    const cols = this.engine.cols;
+    const theme = this.colorOf(playerId);
+    const cells: { r: number; c: number }[] = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (!this.engine.isVoid(r, c)) cells.push({ r, c });
+    const end = 3.6; // seconds of the board reacting before it is white
+    const tl = gsap.timeline();
+    this.finaleTl = tl;
+    this.markBusy((end + 1.5) * 1000);
+
+    const orbMat = this.getOrbMaterial(playerId);
+    const tileMat = this.getTileMaterial(playerId);
+    const ringMat = this.getRingMaterial(playerId);
+    const saved = {
+      orbE: orbMat.emissive.clone(),
+      orbI: orbMat.emissiveIntensity,
+      tileE: tileMat.emissive.clone(),
+      tileI: tileMat.emissiveIntensity,
+      ring: ringMat.color.clone(),
+      exposure: this.renderer.toneMappingExposure,
+    };
+    this.finaleRestore = () => {
+      orbMat.emissive.copy(saved.orbE);
+      orbMat.emissiveIntensity = saved.orbI;
+      tileMat.emissive.copy(saved.tileE);
+      tileMat.emissiveIntensity = saved.tileI;
+      ringMat.color.copy(saved.ring);
+      this.renderer.toneMappingExposure = saved.exposure;
+      this.camera.zoom = 1;
+      this.camera.updateProjectionMatrix();
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const owner = this.renderState[r]?.[c]?.owner;
+          if (owner !== null && owner !== undefined) this.cells[r][c].haloMat.color.setHex(this.colorOf(owner).base);
+        }
+      }
+    };
+
+    // The camera: a small punch in on the win, then a slow pull back.
+    const cam = { z: 1 };
+    const zoom = () => {
+      this.camera.zoom = cam.z;
+      this.camera.updateProjectionMatrix();
+    };
+    tl.to(cam, { z: 1.06, duration: 0.25, ease: 'power2.out', onUpdate: zoom }, 0);
+    tl.to(cam, { z: 0.8, duration: end - 0.25, ease: 'sine.inOut', onUpdate: zoom }, 0.25);
+
+    // The heat: colour slowly burning off to white as the reaction runs on.
+    const base = new Color(theme.base);
+    const white = new Color(0xffffff);
+    const now = new Color(theme.base);
+    const heat = { k: 0 };
+    tl.to(
+      heat,
+      {
+        k: 1,
+        duration: end,
+        ease: 'power2.in',
+        onUpdate: () => {
+          const k = heat.k;
+          this.heat = k;
+          now.copy(base).lerp(white, k);
+          orbMat.emissive.copy(now);
+          orbMat.emissiveIntensity = saved.orbI + k * k * 3;
+          tileMat.emissive.copy(base).lerp(white, k * 0.85);
+          tileMat.emissiveIntensity = saved.tileI + k * k * 1.5;
+          ringMat.color.copy(now);
+          this.renderer.toneMappingExposure = saved.exposure * (1 + k * k * 1.3);
+          for (const { r, c } of cells) {
+            const view = this.cells[r][c];
+            view.haloMat.color.copy(now);
+            view.haloBoost = Math.max(view.haloBoost, k * k * 0.8);
+          }
+        },
+      },
+      0
+    );
+    tl.call(() => o.onOverload?.(end + 0.4), undefined, 0.3);
+    tl.call(() => o.onWhite?.(), undefined, end - 0.5);
+
+    // The board playing itself. `sim` runs ahead of the picture: a blast is
+    // counted the moment it goes off, the picture catches up as orbs land.
+    const sim = cells.map(({ r, c }) => ({ r, c, orbs: this.renderState[r][c].orbs, mass: this.engine.criticalMass(r, c) }));
+    const at = new Map(sim.map((x) => [x.r * cols + x.c, x]));
+    const blowing = new Set<number>(); // cells whose orbs are still in the air
+    const sleep = (s: number) => new Promise<void>((res) => setTimeout(res, s * 1000));
+    const startAt = performance.now();
+    void (async () => {
+      for (let wave = 0; ; wave++) {
+        const t = (performance.now() - startAt) / 1000;
+        if (run !== this.finaleRun || t >= end) return;
+        const k = t / end;
+        const tick = 0.22 - 0.14 * k; // a beat every 0.22 s at first, 0.08 s by the end
+        // Every cell at critical mass goes, this wave.
+        const batch: Extract<MoveEvent, { type: 'explode' }>[] = [];
+        for (const x of sim) {
+          const key = x.r * cols + x.c;
+          if (x.orbs < x.mass || blowing.has(key)) continue;
+          const targets = this.engine.neighborsOf(x.r, x.c);
+          x.orbs -= x.mass;
+          for (const n of targets) {
+            const y = at.get(n.row * cols + n.col);
+            if (y) y.orbs += 1;
+          }
+          blowing.add(key);
+          batch.push({ type: 'explode', row: x.r, col: x.c, player: playerId, wave, targets });
+        }
+        if (batch.length) {
+          o.onWave?.(wave, batch.length, heat.k);
+          void this.animateExplodeWave(batch, 0.3 / tick, () => {}, false).then(() => {
+            for (const ev of batch) blowing.delete(ev.row * cols + ev.col);
+          });
+        }
+        // More orbs dropping in, more of them every beat.
+        const drops = Math.max(1, Math.round(cells.length * (0.14 + 0.16 * k)));
+        let dropped = 0;
+        for (let i = 0; i < drops; i++) {
+          const x = sim[Math.floor(Math.random() * sim.length)];
+          if (!x || blowing.has(x.r * cols + x.c)) continue;
+          x.orbs += 1;
+          this.finaleDrop(x.r, x.c, playerId, now.getHex());
+          dropped++;
+        }
+        if (dropped) o.onDrop?.(dropped, heat.k);
+        await sleep(tick);
+      }
+    })();
+
+    return new Promise<void>((resolve) => {
+      this.finaleDone = resolve;
+      tl.call(
+        () => {
+          this.finaleDone = null;
+          resolve();
+        },
+        undefined,
+        end
+      );
+    });
+  }
+
+  /** One orb of the takeover landing, like a move: a quick drop and a squash. */
+  private finaleDrop(r: number, c: number, playerId: number, color: number) {
+    const was = this.renderState[r][c];
+    this.renderState[r][c] = { owner: playerId, orbs: Math.max(0, was.orbs) + 1 };
+    this.drawCell(r, c);
+    const view = this.cells[r][c];
+    const p = this.cellPos(r, c);
+    gsap.killTweensOf(view.orbGroup.position);
+    gsap.killTweensOf(view.orbGroup.scale);
+    view.orbGroup.position.y = TILE_HEIGHT + 0.6;
+    view.orbGroup.scale.set(0.85, 1.2, 0.85);
+    this.holdForAnimation(view, 360);
+    gsap
+      .timeline()
+      .to(view.orbGroup.position, { y: TILE_HEIGHT, duration: 0.1, ease: 'power2.in' })
+      .add(() => {
+        this.fx.ring(p, color, CELL_SIZE * 0.5, 0.3);
+        view.haloBoost = Math.max(view.haloBoost, 0.5);
+      })
+      .to(view.orbGroup.scale, { x: 1.25, y: 0.7, z: 1.25, duration: 0.06, ease: 'power2.out' }, '<')
+      .to(view.orbGroup.scale, { x: 1, y: 1, z: 1, duration: 0.26, ease: 'elastic.out(1.1, 0.4)' });
+  }
+
+  /** Stops the takeover and puts the board's colours back. */
+  endFinale() {
+    this.finaleRun++;
+    this.finaleTl?.kill();
+    this.finaleTl = null;
+    this.finaleRestore?.();
+    this.finaleRestore = null;
+    this.heat = 0;
+    const done = this.finaleDone;
+    this.finaleDone = null;
+    done?.();
+  }
+
   destroy() {
+    this.endFinale();
     this.unsubscribeGraphics?.();
     this.unsubscribeGraphics = null;
     this.onStats = null;
@@ -1545,6 +2066,19 @@ export class ThreeRenderer {
     if (this.hint) gsap.killTweensOf([this.hintMat, this.hint.scale]);
     this.hintGeo?.dispose();
     this.hintMat.dispose();
+    for (const v of this.effectViews.values()) v.mats.forEach((m) => m.dispose());
+    this.effectViews.clear();
+    for (const set of this.markSets.values()) {
+      gsap.killTweensOf(set.mat);
+      set.mat.dispose();
+    }
+    this.markSets.clear();
+    this.iceGeo.dispose();
+    this.iceEdges.dispose();
+    this.domeGeo.dispose();
+    this.domeWireGeo.dispose();
+    this.markGeo.dispose();
+    this.markFillGeo.dispose();
     for (const m of this.orbMatCache.values()) m.dispose();
     this.orbMatCache.clear();
     this.orbGeo.dispose();

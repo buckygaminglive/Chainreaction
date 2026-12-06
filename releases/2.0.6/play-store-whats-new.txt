@@ -1,0 +1,10 @@
+Bigger games, better boards!
+• Pass and play for up to 10 players, with custom board sizes
+• Online Tournament: first to 2, 3 or 4 wins
+• Private rooms for up to 10, with custom boards and turn time
+• Boards fit your screen: Auto, Tall or Wide
+• Explosions happen the instant you tap
+• Profile pictures in every match
+• Turn timer stays on screen and no longer resizes the board
+• Wrong room codes no longer open a room
+• Better on tablets
