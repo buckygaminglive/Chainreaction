@@ -1,0 +1,6 @@
+FISSILE 3.0.5
+• New Daily: a fresh mission every day, the same for everyone. Beat the par, earn stars, climb the global standings and weekly league
+• Local play: play with no internet. Pass one phone around, or link phones over Wi-Fi or a hotspot
+• Pick each player's orb colour in Pass & play
+• Redesigned mode cards, Pass & play and room screens
+• Tablets now get proper layouts in portrait and landscape

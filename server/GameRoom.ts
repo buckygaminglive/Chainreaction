@@ -19,6 +19,7 @@ import {
   type LobbySettings,
 } from '../src/net/protocol';
 import { roomBoardOk } from '../src/game/boardFit';
+import { isRankedPlayers } from '../src/net/rankPoints';
 import { PLAYER_THEMES } from '../src/render/theme';
 
 /** Team Battle pairs teammates into related emissions so a side reads as a
@@ -81,7 +82,7 @@ const LEGACY_COLORS = 8;
 const EMPTY_ROOM_GRACE_MS = 10 * 60_000;
 
 /** The first app version that can show powers (protocol CLIENT_VERSION 3). */
-const POWERS_MIN_VERSION = 3;
+const POWERS_MIN_VERSION = 5;
 /** The first app version that says when its search bomb is falling. */
 const READY_MIN_VERSION = 4;
 /** The longest a full matchmade room waits for its players' bombs to fall. */
@@ -350,9 +351,13 @@ export class GameRoom extends DurableObject<Env> {
       };
       if (!this.started) {
         const n = Number(body.players);
-        this.rankedPlayers = n >= 2 && n <= 4 ? n : this.rankedPlayers || 2;
+        this.rankedPlayers = isRankedPlayers(n) ? n : this.rankedPlayers || 2;
         if (body.mode && GAME_MODES[body.mode]?.online && !GAME_MODES[body.mode].teams && GAME_MODES[body.mode].seriesLength === 1) this.mode = body.mode;
         if (RANKED_SIZES.includes(body.boardSize as BoardSizeKey)) this.boardSize = body.boardSize as BoardSizeKey;
+        // A crowded lobby needs room to breathe: five or more never get the
+        // small board, seven or more always play the large one.
+        if (this.rankedPlayers >= 7) this.boardSize = 'large';
+        else if (this.rankedPlayers >= 5 && this.boardSize === 'small') this.boardSize = 'medium';
       }
       await this.persistMeta();
       return Response.json({ ok: true });
@@ -1322,7 +1327,7 @@ export class GameRoom extends DurableObject<Env> {
       const stub = this.env.PLAYER_HUB.getByName(PLAYER_HUB_SINGLETON);
       const res = await stub.fetch('https://hub/result', {
         method: 'POST',
-        body: JSON.stringify({ players, count: this.engine.players.length }),
+        body: JSON.stringify({ players, count: this.engine.players.length, mode: this.mode }),
       });
       const body = (await res.json()) as {
         ok?: boolean;

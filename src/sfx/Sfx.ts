@@ -8,6 +8,18 @@
  *  have to be mixable against each other, and a player who wants the track
  *  without the explosions (or the reverse) has no way to say so if they share
  *  a fader. */
+/** Seconds after a power is used that its recording plays, matched to the
+ *  board animation in ThreeRenderer.animatePower. */
+const POWER_CLIP_AT: Record<string, number> = {
+  bomb: 0.96,
+  surge: 0,
+  steal: 0.3,
+  freeze: 0,
+  shield: 0,
+  timewarp: 0,
+  blackhole: 0,
+};
+
 export class Sfx {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -516,6 +528,7 @@ export class Sfx {
 
   /** A big chain just earned a power: a rising sparkle. */
   powerEarned() {
+    this.preloadPowerClips();
     [784, 988, 1175, 1568].forEach((f, i) => this.voice(f, 0.28, 'triangle', 0.09, { delay: i * 0.055 }));
     this.voice(2349, 0.5, 'sine', 0.04, { delay: 0.22 });
     this.noiseBurst(0.25, 0.03, 0.05, 6000, 'highpass');
@@ -523,42 +536,33 @@ export class Sfx {
 
   /** Tapped a power card: a soft arming click. */
   powerArm() {
+    this.preloadPowerClips();
     this.curveTone([440, 880], 0.08, 'triangle', 0.08);
   }
 
-  /** Each power has its own voice the moment it is used. */
+  private powerClipsLoaded = false;
+  /** The seven power recordings, fetched the first time powers are in play. */
+  preloadPowerClips() {
+    if (this.powerClipsLoaded) return;
+    this.powerClipsLoaded = true;
+    this.preloadClips(Object.keys(POWER_CLIP_AT).map((k) => `/audio/powers/${k}.mp3`));
+  }
+
+  /**
+   * Each power has its own recorded sound (public/audio/powers, made with
+   * Higgsfield Mirelo), timed to the moment its animation lands: the bomb's
+   * pop waits for it to drop and burn down, the steal's swoosh for the lift.
+   * Kept soft on purpose: powers are felt under the board's own sounds.
+   */
   powerUse(power: string) {
-    switch (power) {
-      case 'bomb':
-        this.curveTone([900, 120], 0.35, 'sawtooth', 0.06);
-        this.noiseBurst(0.3, 0.08, 0.25, 700);
-        break;
-      case 'surge':
-        this.curveTone([220, 880, 1320], 0.4, 'square', 0.04);
-        this.voice([660, 990], 0.35, 'triangle', 0.08, { delay: 0.12 });
-        break;
-      case 'steal':
-        this.curveTone([300, 1200, 600], 0.32, 'triangle', 0.09);
-        this.tone(1500, 0.08, 'sine', 0.05, 0.2);
-        break;
-      case 'blackhole':
-        this.curveTone([140, 40], 1.0, 'sawtooth', 0.08);
-        this.curveTone([900, 60], 0.9, 'sine', 0.1);
-        this.noiseBurst(0.9, 0.06, 0, 400);
-        break;
-      case 'freeze':
-        [2093, 2637, 3136, 2349].forEach((f, i) => this.tone(f, 0.16, 'sine', 0.05, i * 0.04));
-        this.noiseBurst(0.35, 0.04, 0, 5000, 'highpass');
-        break;
-      case 'shield':
-        this.voice([523, 784, 1047], 0.6, 'triangle', 0.08);
-        this.curveTone([200, 400], 0.3, 'sine', 0.12);
-        break;
-      case 'timewarp':
-        this.curveTone([1200, 300, 1200], 0.7, 'sine', 0.1);
-        this.curveTone([600, 150, 600], 0.7, 'triangle', 0.06);
-        break;
-    }
+    this.preloadPowerClips();
+    const at = POWER_CLIP_AT[power];
+    if (at === undefined) return;
+    // The bomb falls first: a quiet whistle down before its pop.
+    if (power === 'bomb') this.curveTone([1400, 500], 0.42, 'sine', 0.03);
+    const url = `/audio/powers/${power}.mp3`;
+    if (at <= 0) void this.playClip(url, { gain: 0.8 });
+    else setTimeout(() => void this.playClip(url, { gain: 0.8 }), at * 1000);
   }
 
   /** A turn passed over by a Time Warp. */

@@ -1,5 +1,6 @@
 import type { LeaderboardRow, MatchRecord, PlayerProfile, RoomInvite } from './protocol';
 import { RELAY_BASE } from './relay';
+import type { DailyBoardResponse, DailySubmitResponse } from './dailyProtocol';
 
 /**
  * The device's guest account.
@@ -212,6 +213,29 @@ class Account {
       return res.invites ?? [];
     } catch {
       return [];
+    }
+  }
+
+  /** Today's and this week's Daily boards, with this account's place when
+   *  there is one. Readable without an account. */
+  async dailyBoard(day: number): Promise<DailyBoardResponse | null> {
+    try {
+      const res = await post<DailyBoardResponse>('dailyBoard', { ...(this.stored ?? {}), day });
+      return res.ok ? res : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Sends a finished Daily run. The relay replays the moves and scores it
+   *  itself. Mints an account on first use: a global board needs a name. */
+  async dailySubmit(day: number, moves: [number, number][]): Promise<DailySubmitResponse | null> {
+    if (!this.stored) await this.ensure();
+    if (!this.stored) return null;
+    try {
+      return await post<DailySubmitResponse>('dailySubmit', { ...this.stored, day, moves });
+    } catch {
+      return null;
     }
   }
 

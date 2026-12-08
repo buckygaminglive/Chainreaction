@@ -1,7 +1,7 @@
 {
   "name": "FISSILE: Chain Reactor",
   "short_name": "FISSILE",
-  "description": "Drive cells past critical mass, propagate the cascade, capture the field. Local pass-and-play or online with a room code.",
+  "description": "Chain-reaction strategy: overload a cell, start the chain, take the board. Seven modes, Chaos powers, a Daily mission, ranked online play, pass & play and Nova the AI. Free, no ads, no sign-up.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -38,6 +38,51 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    }
+  ],
+  "id": "/",
+  "categories": [
+    "games",
+    "entertainment"
+  ],
+  "lang": "en",
+  "screenshots": [
+    {
+      "src": "/screenshots/phone-01-chain-reaction.jpg",
+      "sizes": "720x1280",
+      "type": "image/jpeg",
+      "form_factor": "narrow",
+      "label": "A chain reaction tearing across the board"
+    },
+    {
+      "src": "/screenshots/phone-03-chaos-powers.jpg",
+      "sizes": "720x1280",
+      "type": "image/jpeg",
+      "form_factor": "narrow"
+    },
+    {
+      "src": "/screenshots/phone-08-daily-blast.jpg",
+      "sizes": "720x1280",
+      "type": "image/jpeg",
+      "form_factor": "narrow"
+    },
+    {
+      "src": "/screenshots/phone-07-play-your-way.jpg",
+      "sizes": "720x1280",
+      "type": "image/jpeg",
+      "form_factor": "narrow"
+    },
+    {
+      "src": "/screenshots/wide-01-board.jpg",
+      "sizes": "1280x720",
+      "type": "image/jpeg",
+      "form_factor": "wide"
+    },
+    {
+      "src": "/screenshots/wide-03-cascade.jpg",
+      "sizes": "1280x720",
+      "type": "image/jpeg",
+      "form_factor": "wide"
     }
   ]
 }

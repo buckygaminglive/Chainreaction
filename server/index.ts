@@ -1,4 +1,5 @@
 import { GameRoom, MATCHMAKER_SINGLETON, PLAYER_HUB_SINGLETON, type Env } from './GameRoom';
+import { isRankedPlayers } from '../src/net/rankPoints';
 import { Matchmaker } from './Matchmaker';
 import { PlayerHub } from './PlayerHub';
 import { RATE_LIMITS, RateLimiter } from './RateLimiter';
@@ -119,6 +120,10 @@ const HUB_ROUTES = new Set([
   'invite',
   'invites',
   'dismissInvite',
+  // Daily Challenge. The hub replays a submitted run itself; a score is
+  // never taken from the client.
+  'dailySubmit',
+  'dailyBoard',
 ]);
 
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L — avoids look-alikes
@@ -153,7 +158,7 @@ function sanitizeRanked(body: unknown): { mode: GameModeKey; boardSize: BoardSiz
       ? (raw.boardSize as BoardSizeKey | 'auto')
       : 'medium';
   const n = Number(raw.players);
-  return { mode, boardSize, players: n === 3 || n === 4 ? n : 2 };
+  return { mode, boardSize, players: isRankedPlayers(n) ? n : 2 };
 }
 
 export default {

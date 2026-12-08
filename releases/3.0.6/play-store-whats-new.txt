@@ -1,0 +1,3 @@
+FISSILE 3.0.6
+• Smoother match start: no more black screen before the intro. The night sky appears the moment you tap, and the bomber film flows straight in
+• Faster first match after opening the app

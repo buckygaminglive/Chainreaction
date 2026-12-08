@@ -43,6 +43,9 @@ export const RATE_LIMITS: Record<string, RateLimitRule> = {
   // bad connection, and cutting someone off mid-match for having poor wifi
   // would be a far worse bug than the abuse this guards against.
   socket: { limit: 120, windowMs: 5 * 60_000 },
+  // Three tries a day are enforced in the hub; this only stops a script from
+  // making the relay replay runs in a loop.
+  dailySubmit: { limit: 20, windowMs: 60 * 60_000 },
 };
 
 interface Window {

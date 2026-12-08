@@ -5,19 +5,35 @@ import { DEFAULT_MODE, GAME_MODES, MODE_ORDER, type GameModeKey } from './game/m
 import { layoutForMode, randomSeed } from './game/cells';
 import { layoutFor } from './render/orbLayout';
 import { chooseMove, chooseMoveDeep, choosePower, skillForRound } from './game/ai';
+import { HOME_FILM } from './ui/homeFilm';
 import { POWERS, POWER_CHAIN, POWER_SLOTS, type PowerKey } from './game/powers';
 import { pickBot, type Bot } from './game/bots';
 import { stats, levelProgress } from './game/stats';
 import {
-  buildDailyPuzzle,
-  dayNumber,
-  msUntilNextDay,
-  shareText,
-  trySquare,
-  DAILY_TRIES,
-  type DailyPuzzle,
-} from './game/daily';
-import { dailyState } from './game/dailyState';
+  CHALLENGE_TRIES,
+  LEAGUES,
+  MISSIONS,
+  YOU,
+  buildChallenge,
+  challengeDay,
+  challengeShareText,
+  engineFor,
+  judge,
+  leagueFor,
+  missionBrief,
+  missionFor,
+  msUntilNextChallenge,
+  replayChallenge,
+  rivalMove,
+  starText,
+  weekOf,
+  weekdayOf,
+  type DailyChallenge,
+  type MissionInfo,
+  type RunStatus,
+} from './game/dailyChallenge';
+import { dailyState, MAX_FREEZES } from './game/dailyState';
+import type { DailyBoardResponse, DailyRow } from './net/dailyProtocol';
 import {
   initNative,
   hideSplashWhenPainted,
@@ -30,7 +46,7 @@ import {
   PUBLIC_ORIGIN,
   exitApp,
 } from './native';
-import { RANKS, rankFor, rankProgress, nextRankAt } from './game/rank';
+import { RANKS, RANK_METAL, rankFor, rankProgress, rankStep } from './game/rank';
 import { rankBadgeSvg } from './render/rankBadge';
 import {
   prefs,
@@ -55,10 +71,11 @@ import { modeArtSvg } from './art/modeArt';
 import { sfx, type ClipHandle } from './sfx/Sfx';
 import { haptics } from './sfx/Haptics';
 import { NetClient } from './net/NetClient';
+import { LanFinder, LanHost, LOCAL_ROOM_CODE, joinLocal, lanTransport, type FoundHost } from './lan/lanSession';
 import { account } from './net/account';
 import { initProfile, renderProfile } from './ui/profile';
 import { attachSheet, attachSwipePager } from './ui/sheet';
-import { ICON_CLOSE, ICON_SOUND_OFF, ICON_SOUND_ON, POWER_ICONS } from './ui/icons';
+import { ICON_CLOSE, ICON_EDIT, ICON_SOUND_OFF, ICON_SOUND_ON, POWER_ICONS } from './ui/icons';
 import { avatarSvg, crewFor, CREW_KEYS, defaultAvatarFor, DEFAULT_AVATAR } from './render/avatar';
 import { bestFit, boardAspect, maxDims, roomBoardOk, shouldTurn, suggestRoomBoard, swapDims } from './game/boardFit';
 import { renderShareCard } from './art/shareImage';
@@ -78,7 +95,20 @@ import {
   CHAT_COOLDOWN_MS,
 } from './net/taunts';
 import { TYPED_COOLDOWN_MS, TYPED_MAX, cleanTyped } from './net/chatFilter';
-import { LEAVE_PENALTY, PLACE_POINTS, ordinal, type RankedPlayers } from './net/rankPoints';
+import {
+  MODE_MULTIPLIER,
+  PLACE_POINTS,
+  RANKED_PLAYER_COUNTS,
+  basePoints,
+  isRankedMode,
+  isRankedPlayers,
+  leavePenalty,
+  ordinal,
+  pointsFor,
+  streakBonus,
+  type RankedMode,
+  type RankedPlayers,
+} from './net/rankPoints';
 import { LEGACY_MAX_PLAYERS, ROOM_MAX_PLAYERS, type BoardSizeKey, type NetPlayer, type SeriesState } from './net/protocol';
 
 const BOARD_SIZES: Record<BoardSizeKey, { rows: number; cols: number }> = {
@@ -137,9 +167,10 @@ function boardSpacePx(
   const wide = window.innerWidth >= 600;
   const hud = wide ? 66 : 60;
   const clock = timed ? (wide ? 26 : 22) : 0;
-  const tray = players < TRAY_MIN_PLAYERS ? 0 : screenPrefersLandscape() ? 72 : wide ? 166 : 146;
+  // The dock under the board: one slim row of faces (see .game-dock).
+  const tray = players < TRAY_MIN_PLAYERS ? 0 : wide ? 62 : 58;
   const banner = GAME_MODES[modeKey].seriesLength > 1 || GAME_MODES[modeKey].solo || GAME_MODES[modeKey].teams ? 24 : 0;
-  const powers = GAME_MODES[modeKey].powers ? 58 : 0;
+  const powers = GAME_MODES[modeKey].powers ? 50 : 0;
   return { w: Math.max(200, window.innerWidth), h: Math.max(200, window.innerHeight - hud - clock - tray - banner - powers) };
 }
 
@@ -184,14 +215,6 @@ const TEAM_NAMES = ['Team A', 'Team B'];
 /** In Survival the human always holds seat 0 and the system holds seat 1. */
 const AI_PLAYER_ID = 1;
 
-/** Attract mode: two seats, because §18 asks for one or two controlled energy
- *  accents and rules out a rainbow. Slow enough to read as atmosphere rather
- *  than a demo running at speed. */
-const ATTRACT_MOVE_MS = 620;
-const ATTRACT_RESTART_MS = 2200;
-/** How hard the attract seats play. Well short of 1: a perfect game is a
- *  cagey one, and the title screen wants cascades. */
-const ATTRACT_SKILL = 0.55;
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -221,11 +244,12 @@ let orientationPref: OrientationPref = 'auto';
  *  falls back to Player N rather than storing the fallback as if it were a
  *  choice somebody made. */
 let localNames: string[] = [];
+/** Orb colour picked per local seat (palette index, -1 = the seat's usual). */
+let localColors: number[] = [];
+/** The seat whose colour strip is open in the roster, or -1. */
+let pickingSeat = -1;
 /** The name this device plays online under. */
 let callsign = '';
-/** Set when the player asked to rename from the profile screen, so the name
- *  field is opened once the account round trip that follows has settled. */
-let wantsRename = false;
 // Bumped whenever the current game is torn down (leaving to the menu,
 // starting a new game). A cascade's explode sound is scheduled via
 // setTimeout to land on the real blast moment, which can still be pending
@@ -274,11 +298,25 @@ let quickMatchPending = false;
 /** True for a match that came from the ranked queue — leaving it costs points. */
 let rankedMatch = false;
 
+/** A local (Wi-Fi / hotspot) game: this phone hosts it, or joined one. */
+let lanHost: LanHost | null = null;
+let lanMode = false;
+/** Where the local room is, as shown in its lobby. */
+let lanAddress = '';
+
+function stopLanHost() {
+  const host = lanHost;
+  lanHost = null;
+  if (host) void host.stop();
+}
+
 function disconnectNet() {
   intentionalDisconnect = true;
   net?.disconnect();
   net = null;
   hideLobbyStatus();
+  stopLanHost();
+  lanMode = false;
 }
 
 // ---------- DOM refs ----------
@@ -298,6 +336,7 @@ const screenBoards = $('screen-boards');
 const screenDailyPage = $('screen-daily-page');
 const tabbarEl = $('tabbar');
 const screenCpu = $('screen-cpu');
+const screenLocal = $('screen-local');
 const screenDaily = $('screen-daily');
 const homeXpFill = $('home-xp-fill');
 const homeNameEl = $('home-name');
@@ -311,7 +350,12 @@ const cpuBlurbEl = $('cpu-level-blurb');
 const cpuSizeGroup = $('cpu-size-group');
 const puzzleHudEl = $('puzzle-hud');
 const nameFieldEl = $('name-field');
-const attractHost = $('attract-host');
+const homeFilmEl = $('home-film') as HTMLVideoElement;
+const homeFilmWrap = homeFilmEl.parentElement as HTMLElement;
+const hudEl = $('reactor-hud');
+const hudPips = Array.from(hudEl.querySelectorAll<HTMLElement>('.hud-pips i'));
+const hudStatusEl = $('hud-status');
+const hudChainEl = $('hud-chain');
 const volumeRange = $<HTMLInputElement>('volume-range');
 const volumeValueEl = $('volume-value');
 const musicRange = $<HTMLInputElement>('music-range');
@@ -322,7 +366,7 @@ const motionGroup = $('motion-group');
 const introGroup = $('intro-group');
 const telemetryGroup = $('telemetry-group');
 const telemetryNoteEl = $('telemetry-note');
-const ALL_SCREENS = [screenMenu, screenDailyPage, screenOnline, screenBoards, screenProfile, screenGame, screenLobby, screenRanked];
+const ALL_SCREENS = [screenMenu, screenDailyPage, screenOnline, screenBoards, screenProfile, screenGame, screenLobby, screenRanked, screenCpu, screenLocal, screenSetup];
 
 const playersCountEl = $('players-count');
 const playersFieldEl = $('players-field');
@@ -405,7 +449,7 @@ function startNovaCommentary(level: number) {
   nova.attach(novaDockEl);
   const rematch = novaLastLevel === level ? novaLastResult : null;
   novaLastLevel = level;
-  commentator.start({ level, aiId: AI_PLAYER_ID, humanId: 0, rematch, gamesPlayed: novaGames });
+  commentator.start({ level, aiId: AI_PLAYER_ID, humanId: 0, rematch, gamesPlayed: novaGames, mode: modeKey });
   commentator.armIdle();
 }
 
@@ -428,6 +472,21 @@ const quickStatusText = $('quick-status-text');
 const quickCancelBtn = $('quick-cancel-btn');
 const roomsListEl = $('rooms-list');
 const roomsRefreshBtn = $('rooms-refresh-btn');
+const roomsLiveEl = $('rooms-live-n');
+
+// The online deck's static dressing. The ranked tile names the modes the
+// queue offers (first three, then a count), straight from the mode table so
+// it can never advertise one that is not there; the private-room tile shows
+// a few of the crew and how many a room holds.
+{
+  const online = MODE_ORDER.filter((k) => GAME_MODES[k].online);
+  $('deck-modes').innerHTML =
+    online.slice(0, 3).map((k) => `<span>${escapeHtml(GAME_MODES[k].name)}</span>`).join('') +
+    (online.length > 3 ? `<span>+${online.length - 3}</span>` : '');
+  // One plain line instead of a crowd of faces: how many, and that it never
+  // touches rank points (this used to be a footnote under the whole page).
+  $('deck-crew').textContent = `Up to ${ROOM_MAX_PLAYERS} · unranked`;
+}
 
 const presenceStripEl = $('presence-strip');
 const quickFallbackEl = $('quick-fallback');
@@ -437,6 +496,9 @@ const lobbyVisibilityGroup = $('lobby-visibility-group');
 const lobbyVisibilityField = $('lobby-visibility-field');
 const roomCodeBtn = $('room-code-btn');
 const lobbyHintEl = $('lobby-hint');
+const lobbyCodeLabelEl = $('lobby-code-label');
+const lobbyTitleEl = $('lobby-title');
+const lobbyKickerEl = $('lobby-kicker');
 const lobbyPlayersEl = $('lobby-players');
 const lobbyColorPickerEl = $('lobby-color-picker');
 const lobbyHostControls = $('lobby-host-controls');
@@ -461,6 +523,54 @@ function colorOf(playerId: number) {
     if (match) return match;
   }
   return PLAYER_THEMES[playerId % PLAYER_THEMES.length];
+}
+
+/** The palette index each local seat plays in. A seat's own pick wins unless
+ *  an earlier seat already holds that colour; anyone without a free pick
+ *  takes the next colour nobody has. Team modes keep their two sides'
+ *  colours so the teams stay readable. */
+function localColorIndices(): number[] {
+  const out: number[] = [];
+  if (GAME_MODES[modeKey].teams) {
+    for (let i = 0; i < numPlayers; i++) out.push(PLAYER_THEMES.indexOf(themeForSeat(i)));
+    return out;
+  }
+  const used = new Set<number>();
+  const n = PLAYER_THEMES.length;
+  for (let i = 0; i < numPlayers; i++) {
+    const want = localColors[i] ?? -1;
+    let idx = want >= 0 && want < n && !used.has(want) ? want : -1;
+    if (idx < 0) {
+      for (let k = 0; k < n; k++) {
+        const c = (i + k) % n;
+        if (!used.has(c) && !localColors.slice(0, numPlayers).includes(c)) {
+          idx = c;
+          break;
+        }
+      }
+    }
+    if (idx < 0) for (let c = 0; c < n && idx < 0; c++) if (!used.has(c)) idx = c;
+    used.add(idx);
+    out.push(idx);
+  }
+  return out;
+}
+
+function localTheme(seat: number) {
+  return PLAYER_THEMES[localColorIndices()[seat]] ?? themeForSeat(seat);
+}
+
+/** Gives a seat a colour. If another seat has it, the two swap. */
+function pickSeatColor(seat: number, color: number) {
+  const now = localColorIndices();
+  const other = now.indexOf(color);
+  const next = now.slice();
+  if (other >= 0 && other !== seat) next[other] = now[seat];
+  next[seat] = color;
+  localColors = next;
+  pickingSeat = -1;
+  persistPrefs();
+  renderRoster();
 }
 
 /** Which palette entry a given seat gets before a game exists. Team modes
@@ -528,17 +638,34 @@ function seatName(seat: number): string {
  *  seats is what turns pass-and-play from "Player 1 wins" into something with
  *  the people in the room in it — the result card, the HUD pills and the
  *  standings all read from here. */
+/** The Start key reads back what it will start: seats, mode, board. */
+function renderSetupGo() {
+  const el = document.getElementById('setup-go-sub');
+  if (!el) return;
+  const d = boardDims();
+  el.textContent = `${numPlayers} players · ${GAME_MODES[modeKey].name} · ${d.rows}×${d.cols}`;
+}
+
 function renderRoster() {
   const mode = GAME_MODES[modeKey];
+  renderSetupGo();
   playerRosterEl.innerHTML = '';
 
+  const colors = localColorIndices();
+  const canPick = !mode.teams;
+  if (!canPick) pickingSeat = -1;
   for (let i = 0; i < numPlayers; i++) {
-    const theme = themeForSeat(i);
+    const theme = PLAYER_THEMES[colors[i]] ?? themeForSeat(i);
     const row = document.createElement('div');
-    row.className = 'roster-row';
+    row.className = 'roster-row' + (pickingSeat === i ? ' picking' : '');
 
-    const dot = document.createElement('span');
-    dot.className = 'roster-dot';
+    const dot = document.createElement(canPick ? 'button' : 'span');
+    dot.className = 'roster-dot' + (canPick ? ' roster-dot-pick' : '');
+    if (canPick) {
+      (dot as HTMLButtonElement).type = 'button';
+      dot.setAttribute('aria-label', `Orb colour for seat ${i + 1}: ${theme.name}`);
+      dot.setAttribute('aria-expanded', String(pickingSeat === i));
+    }
     dot.style.background = `radial-gradient(circle at 35% 30%, ${theme.css}, ${theme.css}cc)`;
     dot.style.boxShadow = `0 0 10px ${theme.css}66`;
     dot.title = mode.teams ? `${theme.name} — ${TEAM_NAMES[i % 2]}` : theme.name;
@@ -564,8 +691,13 @@ function renderRoster() {
         localNames[i] = input.value;
         persistPrefs();
       });
-      // Tapping the dot is the affordance the row advertises, so make it work.
-      dot.addEventListener('click', () => input.focus());
+    }
+    if (canPick) {
+      dot.addEventListener('click', () => {
+        sfx.buttonTap();
+        pickingSeat = pickingSeat === i ? -1 : i;
+        renderRoster();
+      });
     }
     row.appendChild(input);
 
@@ -577,6 +709,34 @@ function renderRoster() {
     }
 
     playerRosterEl.appendChild(row);
+
+    if (pickingSeat === i) {
+      // Every colour; one held by another seat shows whose it is, and picking
+      // it swaps the two.
+      const strip = document.createElement('div');
+      strip.className = 'seat-colors';
+      strip.setAttribute('role', 'group');
+      strip.setAttribute('aria-label', `Orb colour for seat ${i + 1}`);
+      PLAYER_THEMES.forEach((t, c) => {
+        const holder = colors.indexOf(c);
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'seat-color' + (holder === i ? ' on' : holder >= 0 ? ' taken' : '');
+        b.style.setProperty('--sc', t.css);
+        b.title = holder >= 0 && holder !== i ? `${t.name} (${seatName(holder)}, swaps)` : t.name;
+        b.setAttribute('aria-pressed', String(holder === i));
+        b.innerHTML = holder >= 0 && holder !== i ? `<i>${holder + 1}</i>` : '';
+        b.addEventListener('click', () => {
+          sfx.buttonTap();
+          if (holder === i) {
+            pickingSeat = -1;
+            renderRoster();
+          } else pickSeatColor(i, c);
+        });
+        strip.appendChild(b);
+      });
+      playerRosterEl.appendChild(strip);
+    }
   }
 }
 
@@ -617,6 +777,7 @@ function applyStoredPrefs() {
   introPref = stored.intro;
   orientationPref = stored.orientation;
   localNames = stored.names;
+  localColors = stored.colors;
   callsign = stored.callsign;
   if (!callsign) {
     // First launch: hand out a proper name straight away and keep it, so the
@@ -664,6 +825,7 @@ function persistPrefs() {
     intro: introPref,
     orientation: orientationPref,
     names: localNames,
+    colors: localColors,
     callsign,
   });
 }
@@ -684,8 +846,17 @@ function renderSettings() {
   // Saying "on" over a build that collects nothing would be a lie the player
   // has no way to check.
   telemetryNoteEl.textContent = telemetry.configured
-    ? 'Counts and durations only — never your name, room codes or board positions.'
-    : 'No collection endpoint is configured in this build, so nothing is being sent anywhere.';
+    ? 'Counts and timings only, never names or boards'
+    : 'Nothing is sent: this build has no endpoint';
+  syncRangeFill(volumeRange);
+  syncRangeFill(musicRange);
+}
+
+/** The settings sliders paint their filled part from --fill (0 to 100%). */
+function syncRangeFill(el: HTMLInputElement) {
+  const min = Number(el.min) || 0;
+  const max = Number(el.max) || 100;
+  el.style.setProperty('--fill', `${((Number(el.value) - min) / (max - min)) * 100}%`);
 }
 
 /** Reduced motion is a class on the document rather than a bare media query,
@@ -696,8 +867,7 @@ function applyMotionPref() {
   // On auto, show which way the system resolved it rather than leaving both
   // segments dark and the player guessing.
   markSegment(motionGroup, 'motion', reduced ? 'reduced' : 'full');
-  if (reduced) stopAttract();
-  else if (!screenMenu.classList.contains('hidden')) scheduleAttract();
+  syncHomeFilm();
 }
 
 const novaChatterGroup = $('nova-chatter-group');
@@ -714,6 +884,7 @@ volumeRange.addEventListener('input', () => {
   sfx.unlock();
   sfx.volume = Number(volumeRange.value) / 100;
   volumeValueEl.textContent = `${volumeRange.value}%`;
+  syncRangeFill(volumeRange);
   persistPrefs();
 });
 
@@ -724,12 +895,35 @@ musicRange.addEventListener('input', () => {
   sfx.unlock();
   sfx.musicVolume = Number(musicRange.value) / 100;
   musicValueEl.textContent = `${musicRange.value}%`;
+  syncRangeFill(musicRange);
   persistPrefs();
 });
 
 function renderProfileStrip() {
   renderHome();
 }
+
+/** The inside of a mode tile, the same on every page that picks a mode: the
+ *  key art whole (never cropped) in a recessed well, any chip over its corner,
+ *  then the name and note beside a selection dot. */
+function modeTileHtml(key: GameModeKey, note: string, chip = ''): string {
+  return (
+    `<span class="cpu-mode-art">${modeArtSvg(key, 160, false)}${chip}</span>` +
+    `<span class="cpu-mode-t"><span class="cpu-mode-tx"><b>${GAME_MODES[key].name}</b><small>${note}</small></span>` +
+    '<span class="cpu-mode-tick" aria-hidden="true"></span></span>'
+  );
+}
+
+/** The one-liner under each mode card. */
+const MODE_NOTES: Record<GameModeKey, string> = {
+  classic: 'Pure chains',
+  blitz: '5 s a turn',
+  chaos: 'Wild cells · powers',
+  survival: 'You vs the system',
+  team: '2 v 2',
+  power: 'Engineered board',
+  tournament: 'First to 3 wins',
+};
 
 /** Builds one of the two mode pickers. `onlineOnly` hides modes the relay
  *  can't referee rather than letting the host pick something that will be
@@ -739,7 +933,10 @@ function renderModeGrid(host: HTMLElement, selected: GameModeKey, onlineOnly: bo
   // modes are too many to read as a grid of words on a phone.
   const keepScroll = host.scrollLeft;
   host.innerHTML = '';
-  host.classList.add('mode-cards');
+  // Pass & play and the room page use the Vs computer cards: art, name and a
+  // one-line note, two to a row.
+  const tiles = host.classList.contains('cpu-modes');
+  if (!tiles) host.classList.add('mode-cards');
   let active: HTMLElement | null = null;
   for (const key of MODE_ORDER) {
     const mode = GAME_MODES[key];
@@ -747,11 +944,14 @@ function renderModeGrid(host: HTMLElement, selected: GameModeKey, onlineOnly: bo
     // Ranked is a single free-for-all game.
     if (freeForAllOnly && (mode.teams || mode.seriesLength > 1)) continue;
     const btn = document.createElement('button');
-    btn.className = 'mode-card' + (key === selected ? ' active' : '');
+    btn.type = 'button';
+    btn.className = (tiles ? 'cpu-mode' : 'mode-card') + (key === selected ? ' active' : '');
     btn.dataset.mode = key;
     btn.setAttribute('aria-pressed', String(key === selected));
-    btn.innerHTML =
-      `<span class="mc-art">${modeArtSvg(key, 160)}</span>` +
+    const tag = onlineOnly && mode.fun ? 'Fun' : '';
+    btn.innerHTML = tiles
+      ? modeTileHtml(key, MODE_NOTES[key], tag ? `<span class="cpu-mode-tag">${tag}</span>` : '')
+      : `<span class="mc-art">${modeArtSvg(key, 160)}</span>` +
       `<span class="mc-name">${mode.name}${!onlineOnly && !mode.online ? '<span class="local-tag">local</span>' : ''}${onlineOnly && mode.fun ? '<span class="fun-tag">fun</span>' : ''}</span>`;
     btn.addEventListener('click', () => {
       sfx.unlock();
@@ -803,6 +1003,7 @@ function renderModePreview() {
   const { svg, caption, hasSpecials } = modePreview(modeKey, size.rows, size.cols, survivalRound);
   modePreviewEl.innerHTML = svg;
   modeCaptionEl.textContent = caption;
+  renderSetupGo();
   modeLegendEl.classList.toggle('hidden', !hasSpecials);
 }
 
@@ -818,10 +1019,9 @@ function selectLobbyMode(key: GameModeKey) {
 /** Quick match only offers modes the relay can referee — queueing for one it
  *  would reject is a guaranteed dead end. */
 function selectQuickMode(key: GameModeKey) {
-  quickMode = key;
-  renderModeGrid(quickModeGroup, quickMode, true, selectQuickMode, true);
-  renderQuickPreview();
-  renderQuickPoints();
+  quickMode = isRankedMode(key) ? key : 'classic';
+  saveRankedPrefs();
+  renderRankedPage();
 }
 
 /**
@@ -844,10 +1044,16 @@ function onlineBlurb(key: GameModeKey): string {
 }
 
 function renderQuickPreview() {
-  const size = boardDims(quickBoardSize === 'auto' ? 'medium' : quickBoardSize);
+  const shown = rankedBoardFor(quickPlayers, quickBoardSize);
+  const size = boardDims(shown === 'auto' ? 'medium' : shown);
   const { svg, caption, hasSpecials } = modePreview(quickMode, size.rows, size.cols);
   quickPreviewEl.innerHTML = svg;
-  quickCaptionEl.textContent = quickBoardSize === 'auto' ? 'Auto: any board size. Shown at 11×6.' : caption;
+  quickCaptionEl.textContent =
+    quickPlayers >= 7
+      ? `${quickPlayers} players always play the big board. ${caption.charAt(0).toUpperCase()}${caption.slice(1)}`
+      : shown === 'auto'
+        ? `Auto: any board size${quickPlayers >= 5 ? ' but 9×5' : ''}. Shown at 11×6.`
+        : caption;
   quickLegendEl.classList.toggle('hidden', !hasSpecials);
   quickModeBlurbEl.textContent = onlineBlurb(quickMode);
 }
@@ -1319,7 +1525,7 @@ function confirmLeaveMatch(): Promise<boolean> {
   return confirmDialog({
     title: 'Leave this match?',
     body: ranked
-      ? `This is a ranked match. Leaving counts as a loss and costs you ${-LEAVE_PENALTY} points.`
+      ? `This is a ranked match. Leaving counts as a loss and costs you ${-leavePenalty(engine?.players.length ?? 2)} points.`
       : onlineMode
         ? "You'll be taken out of the match and the others will carry on without you."
         : 'This game will end and its progress will be lost.',
@@ -1386,7 +1592,7 @@ playAgainBtn.addEventListener('click', () => {
   if (activeBot) {
     // The vs-computer sheet's own size and mode, not quick match's.
     const cpu = activeBot.id.startsWith('cpu-');
-    void startBotMatch(activeBot, cpu ? { size: cpuSize, mode: DEFAULT_MODE } : {});
+    void startBotMatch(activeBot, cpu ? { size: cpuSize, mode: cpuMode } : {});
     return;
   }
   const mode = GAME_MODES[modeKey];
@@ -1428,15 +1634,190 @@ function startLocalRun() {
 $('play-btn').addEventListener('click', () => {
   sfx.unlock();
   sfx.buttonTap();
-  renderRoster();
-  showOverlay(screenSetup);
+  openLocalPage();
 });
+
+// ---------- Local play ----------
+/** Everything that works with no internet. One phone passed round, or several
+ *  linked over Wi-Fi or a hotspot: one phone hosts (the relay's own room code
+ *  runs on it, see src/lan/hostRoom.ts) and the rest find it and join. From
+ *  the lobby on, it is the online game unchanged. */
+const localFoundEl = $('local-found');
+const localErrorEl = $('local-error');
+const localHostBtn = $('local-host-btn');
+const localAddrInput = $<HTMLInputElement>('local-addr');
+let lanFinder: LanFinder | null = null;
+let localBusy = false;
+
+function openLocalPage() {
+  clearLocalError();
+  const canLink = lanTransport().kind !== 'none';
+  $('local-nearby').classList.toggle('hidden', !canLink);
+  $('local-unavail').classList.toggle('hidden', canLink);
+  showScreen(screenLocal);
+  if (canLink) startLanFinder();
+}
+
+function startLanFinder() {
+  if (lanFinder) return;
+  renderLocalFound([]);
+  const finder = new LanFinder(renderLocalFound);
+  lanFinder = finder;
+  finder.start().catch((err) => {
+    if (lanFinder !== finder) return;
+    lanFinder = null;
+    showLocalError(err instanceof Error ? err.message : 'Could not look for games nearby.');
+  });
+}
+
+function stopLanFinder() {
+  const finder = lanFinder;
+  lanFinder = null;
+  if (finder) void finder.stop();
+}
+
+function renderLocalFound(hosts: FoundHost[]) {
+  if (!hosts.length) {
+    localFoundEl.innerHTML =
+      '<div class="local-empty"><span class="local-radar" aria-hidden="true"><i></i></span>' +
+      '<span><b>Looking for games…</b><small>Ask a friend on this network to tap Host a game.</small></span></div>';
+    return;
+  }
+  localFoundEl.innerHTML = hosts
+    .map((h) => {
+      const full = h.max > 0 && h.players >= h.max;
+      const closed = h.started || full;
+      const mode = (GAME_MODES as Record<string, { name: string } | undefined>)[h.mode]?.name ?? 'Classic';
+      const status = h.started ? 'Match in progress' : full ? 'Full' : `${h.players} of ${h.max} players`;
+      return (
+        `<button class="local-game" data-addr="${escapeHtml(h.address)}" data-port="${h.port}" data-name="${escapeHtml(h.name)}"${closed ? ' disabled' : ''}>` +
+        `<span class="local-game-dot" aria-hidden="true"></span>` +
+        `<span class="local-game-t"><b>${escapeHtml(h.name)}'s game</b><small>${escapeHtml(mode)} · ${status}</small></span>` +
+        `<span class="local-game-go">${closed ? (h.started ? 'Playing' : 'Full') : 'Join'}</span></button>`
+      );
+    })
+    .join('');
+}
+
+function showLocalError(message: string) {
+  localErrorEl.textContent = message;
+  localErrorEl.classList.remove('hidden');
+}
+function clearLocalError() {
+  localErrorEl.classList.add('hidden');
+}
+
+function setLocalBusy(busy: boolean) {
+  localBusy = busy;
+  screenLocal.classList.toggle('is-busy', busy);
+  localHostBtn.toggleAttribute('disabled', busy);
+  $('local-addr-btn').toggleAttribute('disabled', busy);
+}
+
+/** NetClient words its failures for the relay; a local game needs its own. */
+function localFailure(err: unknown, fallback: string): string {
+  const msg = err instanceof Error ? err.message : '';
+  if (!msg || /game server|online play/i.test(msg)) return fallback;
+  return msg;
+}
+
+async function hostLocalGame() {
+  if (localBusy) return;
+  sfx.unlock();
+  sfx.buttonTap();
+  clearLocalError();
+  if (net) disconnectNet();
+  setLocalBusy(true);
+  const name = nameInput.value.trim() || randomName();
+  try {
+    const host = await LanHost.start({ name, players: 0, max: ROOM_MAX_PLAYERS, mode: lobbyMode, started: false });
+    lanHost = host;
+    lanMode = true;
+    lanAddress = host.address;
+    const client = new NetClient();
+    client.local = host.local;
+    wireNetHandlers(client);
+    net = client;
+    rankedMatch = false;
+    await client.connect(LOCAL_ROOM_CODE, name);
+    stopLanFinder();
+    enterLobby();
+  } catch (err) {
+    net = null;
+    stopLanHost();
+    lanMode = false;
+    showLocalError(localFailure(err, 'Could not start hosting. Check Wi-Fi or your hotspot is on.'));
+  } finally {
+    setLocalBusy(false);
+  }
+}
+
+async function joinLocalGame(address: string, port?: number) {
+  if (localBusy) return;
+  sfx.unlock();
+  sfx.buttonTap();
+  clearLocalError();
+  if (net) disconnectNet();
+  setLocalBusy(true);
+  const client = new NetClient();
+  client.local = joinLocal(address, port);
+  wireNetHandlers(client);
+  net = client;
+  lanMode = true;
+  lanAddress = address;
+  try {
+    rankedMatch = false;
+    await client.connect(LOCAL_ROOM_CODE, nameInput.value.trim() || randomName());
+    stopLanFinder();
+    if (!onlineMode) enterLobby();
+  } catch (err) {
+    net = null;
+    lanMode = false;
+    showLocalError(localFailure(err, "Could not reach that game. Check you're on the same Wi-Fi or hotspot as the host."));
+  } finally {
+    setLocalBusy(false);
+  }
+}
+
+$('local-pass-btn').addEventListener('click', () => {
+  sfx.buttonTap();
+  stopLanFinder();
+  renderRoster();
+  renderModeGrid(modeGroup, modeKey, false, selectMode);
+  showScreen(screenSetup);
+});
+localHostBtn.addEventListener('click', () => void hostLocalGame());
+localFoundEl.addEventListener('click', (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLButtonElement>('.local-game');
+  if (!row || row.disabled || !row.dataset.addr) return;
+  void joinLocalGame(row.dataset.addr, Number(row.dataset.port) || undefined);
+});
+$('local-addr-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const raw = localAddrInput.value.trim();
+  const m = /^([0-9.]{7,15}|[a-z0-9-]+)(?::(\d{2,5}))?$/i.exec(raw);
+  if (!m) {
+    showLocalError(raw ? 'That does not look like an address. It reads like 192.168.43.1.' : 'Type the address shown in the host\'s lobby.');
+    return;
+  }
+  void joinLocalGame(m[1], m[2] ? Number(m[2]) : undefined);
+});
+$('local-close-btn').addEventListener('click', () => {
+  sfx.buttonTap();
+  stopLanFinder();
+  showScreen(screenMenu);
+});
+
+/** Where leaving a room goes: the page it was found on. */
+function netHome(): HTMLElement {
+  return lanMode ? screenLocal : screenOnline;
+}
 
 $('setup-start-btn').addEventListener('click', startLocalRun);
 
 $('setup-close-btn').addEventListener('click', () => {
   sfx.buttonTap();
-  hideOverlay(screenSetup);
+  openLocalPage();
 });
 
 // Two entry points, one overlay: the title screen and the online screen. Both
@@ -1463,7 +1844,6 @@ function showScreen(el: HTMLElement) {
   hideOverlay(screenWin);
   hideOverlay(screenSetup);
   hideOverlay(screenSettings);
-  hideOverlay(screenCpu);
   hideOverlay(screenDaily);
   el.classList.remove('hidden');
   // The bed sits forward everywhere except over a live board, where the
@@ -1471,11 +1851,11 @@ function showScreen(el: HTMLElement) {
   sfx.setBedMood(el === screenGame ? 'match' : 'menu');
   if (el === screenMenu) {
     renderProfileStrip();
-    scheduleAttract();
+    scheduleRendererPrefetch();
   } else {
-    cancelScheduledAttract();
-    stopAttract();
+    cancelRendererPrefetch();
   }
+  syncHomeFilm();
   syncBenchGrid();
   syncTabbar(el);
   if (from !== el) playScreenIn(el, transitionFor(from, el));
@@ -1485,9 +1865,9 @@ function showScreen(el: HTMLElement) {
 /** The page's measurement grid is the bench the UI sits on — but only while
  *  there is no board on screen. A board draws its own lattice, and the two
  *  grids do not line up, which reads as a rendering fault rather than as
- *  texture. Applies equally to the attract match behind the title screen. */
+ *  texture. The home film draws its own board, so it counts too. */
 function syncBenchGrid() {
-  const boardOnScreen = !screenGame.classList.contains('hidden') || attractRenderer !== null;
+  const boardOnScreen = !screenGame.classList.contains('hidden') || !screenMenu.classList.contains('hidden');
   document.body.classList.toggle('board-showing', boardOnScreen);
 }
 
@@ -1507,178 +1887,146 @@ function hideOverlay(el: HTMLElement) {
   el.classList.add('hidden');
 }
 
-// ---------- Attract mode ----------
-/** The title screen runs a real match behind it: a live GameEngine, two AI
- *  seats and the same renderer the game uses. Three things at once — it is the
- *  brief's motion language (§18) where the menu had none, it shows a
- *  first-time player the mechanic before they have read a word, and because it
- *  pulls in the renderer chunk while they are still looking at the menu, the
- *  first Start no longer waits on a 600 KB download behind an empty screen. */
-let attractEngine: GameEngine | null = null;
-let attractRenderer: ThreeRenderer | null = null;
-/** Bumped on every stop, so an attract loop or a pending chunk load can tell
- *  that the player has moved on and bail rather than mounting over them. */
-let attractToken = 0;
+// ---------- Home film ----------
+/** The home screen's reactor is a film of a real cascade, rendered offline
+ *  from src/render3d/HomeReactor.ts by scripts/render-home-film.mjs. It used
+ *  to be a live match on a second WebGL context; a phone decoding a 2 MB loop
+ *  does a fraction of that work, and the film can afford bloom and detail a
+ *  live menu never could. The readout over it follows the film's beats
+ *  (HOME_FILM), so it reports exactly what is on screen. */
+let homeFilmLoaded = false;
+let homeFilmRaf = 0;
+let hudKey = '';
 
-function newAttractEngine(): GameEngine {
-  const size = BOARD_SIZES.medium;
-  const players: PlayerConfig[] = [0, 1].map((i) => ({
-    id: i,
-    name: PLAYER_THEMES[i].name,
-    color: PLAYER_THEMES[i].base,
-    colorLight: PLAYER_THEMES[i].light,
-    isAlive: true,
-  }));
-  return new GameEngine({ rows: size.rows, cols: size.cols, players });
+/** A landscape screen (a tablet or a turned phone) gets the wide cut of the
+ *  film, so it fills the screen instead of a blown-up middle third of the
+ *  portrait one. Same loop and beats, so the readout is unchanged. */
+let homeFilmCut: '' | '-wide' = '';
+function filmCut(): '' | '-wide' {
+  return window.innerWidth > window.innerHeight * 1.1 ? '-wide' : '';
 }
 
-/** Pending idle callback for attract mode, so leaving the menu can cancel it. */
-let attractIdle = 0;
+function syncHomeFilm() {
+  const onHome = !screenMenu.classList.contains('hidden');
+  const still = reducedMotion();
+  homeFilmWrap.classList.toggle('is-still', still);
+  const cut = filmCut();
+  homeFilmWrap.classList.toggle('is-wide', cut === '-wide');
+  if (cut !== homeFilmCut) {
+    homeFilmCut = cut;
+    homeFilmEl.poster = `/ui/home-reactor-poster${cut}.webp`;
+    if (homeFilmLoaded) {
+      const t = homeFilmEl.currentTime;
+      homeFilmEl.src = `/ui/home-reactor${cut}.mp4`;
+      homeFilmEl.currentTime = t;
+    }
+  }
+  if (!onHome || still || document.hidden) {
+    homeFilmEl.pause();
+    cancelAnimationFrame(homeFilmRaf);
+    homeFilmRaf = 0;
+    // Reduced motion shows the chain at its height, so the readout says so.
+    if (still) renderHud(HOME_FILM.end + 0.1);
+    return;
+  }
+  if (!homeFilmLoaded) {
+    homeFilmLoaded = true;
+    homeFilmEl.src = `/ui/home-reactor${homeFilmCut}.mp4`;
+  }
+  homeFilmEl.play()?.catch(() => {
+    // Autoplay refused or the codec is missing: the still is a fine menu.
+    homeFilmWrap.classList.add('is-still');
+    cancelAnimationFrame(homeFilmRaf);
+    homeFilmRaf = 0;
+    renderHud(HOME_FILM.end + 0.1);
+  });
+  if (!homeFilmRaf) homeFilmRaf = requestAnimationFrame(tickHud);
+}
+
+window.addEventListener('resize', () => {
+  if (filmCut() !== homeFilmCut) syncHomeFilm();
+});
+
+function tickHud() {
+  homeFilmRaf = requestAnimationFrame(tickHud);
+  renderHud(homeFilmEl.currentTime);
+}
+
+/** The readout at film time `t`. Writes to the DOM only when it changes. */
+function renderHud(t: number) {
+  const f = HOME_FILM;
+  let mass = 0;
+  let chain = 0;
+  let phase: 'charge' | 'critical' | 'chain' | 'taken';
+  if (t < f.tap) {
+    mass = f.charge.filter((c) => t >= c).length;
+    phase = mass >= 3 ? 'critical' : 'charge';
+  } else if (t < f.waves[0].start) {
+    mass = 4;
+    phase = 'critical';
+  } else {
+    for (const w of f.waves) if (t >= w.start) chain = w.chain;
+    phase = t < f.end ? 'chain' : 'taken';
+  }
+  const key = `${mass}|${chain}|${phase}`;
+  if (key === hudKey) return;
+  hudKey = key;
+  hudPips.forEach((p, i) => p.classList.toggle('on', i < mass));
+  hudEl.className = `reactor-hud is-${phase}${chain ? '' : ' no-chain'}`;
+  hudStatusEl.textContent = { charge: 'Charging', critical: 'Critical', chain: 'Chain reaction', taken: 'Board taken' }[phase];
+  hudChainEl.innerHTML = `<small>×</small>${chain}`;
+}
+
+document.addEventListener('visibilitychange', syncHomeFilm);
+
+/** Pending idle callback for the renderer prefetch. */
+let prefetchIdle = 0;
 
 /**
- * Brings up attract mode once the app has finished being useful.
- *
- * Attract mode is decoration — a real match playing itself behind the title —
- * but it needs the 3D renderer, which is by far the largest thing the app
- * ships. Starting it from `showScreen` meant the menu pulled ~630 kB of
- * Three.js, parsed it and created a WebGL context before the player had asked
- * for anything: measured, the chunk began downloading in the same millisecond
- * the DOM became ready. On a phone that is seconds of a menu that looks
- * finished but is not yet responsive.
- *
- * Deferring to idle costs the animation a moment of delay — it fades in, so
- * arriving late is not visible — and gives the menu back to the player
- * immediately. Tapping Play first loads the renderer then, exactly as before.
+ * Pulls the 3D renderer's chunk in while the player is still on the menu, so
+ * the first Start does not wait on a 600 KB download behind an empty screen.
+ * Deferred to idle after first contentful paint: starting at DOM ready, the
+ * download and parse competed with the menu becoming responsive.
  */
-function scheduleAttract() {
-  if (attractIdle || attractRenderer || renderer) return;
-
+function scheduleRendererPrefetch() {
+  if (prefetchIdle || renderer) return;
   const idle = (window as Window & {
     requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
   }).requestIdleCallback;
-
   const begin = () => {
-    attractIdle = 0;
-    void startAttract();
+    prefetchIdle = 0;
+    void import('./render3d/ThreeRenderer').catch(() => {});
+    // The match intro's chunk too, so the first Start does not wait on it.
+    if (introEnabled()) void import('./render3d/MatchIntro').catch(() => {});
   };
-
   const thenIdle = () => {
-    attractIdle = idle ? idle(begin, { timeout: 2000 }) : window.setTimeout(begin, 200);
+    prefetchIdle = idle ? idle(begin, { timeout: 2000 }) : window.setTimeout(begin, 200);
   };
-
-  // Waiting for the actual first-contentful-paint entry, rather than guessing
-  // at it. Two things were tried first and both were measured to be wrong:
-  //
-  //   Idle alone   — the browser is idle in the gap before it paints, so under
-  //                  CPU throttling this fired 47ms *before* first paint.
-  //   Two frames   — fine locally, where the stylesheet is already there. On
-  //                  the deployed site, with render-blocking CSS still in
-  //                  flight, frames are committed before any content is
-  //                  painted, and this fired 26ms too early again.
-  //
-  // The paint entry is the thing actually being waited for, so it is what gets
-  // observed. If it has already happened, there is nothing to wait for.
-  const painted = performance
-    .getEntriesByType('paint')
-    .some((e) => e.name === 'first-contentful-paint');
-
+  // Wait for the real first-contentful-paint entry: idle alone and "two
+  // frames" were both measured firing before the first paint.
+  const painted = performance.getEntriesByType('paint').some((e) => e.name === 'first-contentful-paint');
   if (painted || typeof PerformanceObserver === 'undefined') {
-    attractIdle = window.setTimeout(thenIdle, 0);
+    prefetchIdle = window.setTimeout(thenIdle, 0);
     return;
   }
-
   const observer = new PerformanceObserver((list) => {
     if (!list.getEntries().some((e) => e.name === 'first-contentful-paint')) return;
     observer.disconnect();
     thenIdle();
   });
   observer.observe({ type: 'paint', buffered: true });
-
-  // A browser that never reports the entry must not mean the board never
-  // arrives; this is the floor, not the expected path.
-  attractIdle = window.setTimeout(() => {
+  prefetchIdle = window.setTimeout(() => {
     observer.disconnect();
     thenIdle();
   }, 2500);
 }
 
-function cancelScheduledAttract() {
-  if (!attractIdle) return;
+function cancelRendererPrefetch() {
+  if (!prefetchIdle) return;
   const cancel = (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
-  if (cancel) cancel(attractIdle);
-  else clearTimeout(attractIdle);
-  attractIdle = 0;
-}
-
-async function startAttract() {
-  if (attractRenderer || renderer || reducedMotion()) return;
-  // Decoration is the first thing to go on a device that cannot afford it.
-  // The same measurement that picks the render tier answers this: a phone
-  // that will be dropped to 'low' should not be spending its first seconds
-  // downloading and compiling a 3D engine to animate a menu background.
-  const gfx = getGraphics();
-  if (gfx.preset === 'low' || (gfx.preset === 'auto' && currentAutoTier() === 'low')) return;
-  const token = ++attractToken;
-  const { ThreeRenderer: Renderer } = await import('./render3d/ThreeRenderer');
-  if (token !== attractToken) return;
-  attractEngine = newAttractEngine();
-  const board = new Renderer(attractEngine, colorOf, 'dots', { background: true });
-  await board.init(attractHost);
-  if (token !== attractToken) {
-    board.destroy();
-    return;
-  }
-  attractRenderer = board;
-  board.resetVisual();
-  board.setTurnColor(PLAYER_THEMES[0].base, true);
-  attractHost.classList.remove('hidden');
-  syncBenchGrid();
-  // Next frame, so the opacity transition has a start value to run from.
-  requestAnimationFrame(() => attractHost.classList.add('live'));
-  void runAttract(token);
-}
-
-function stopAttract() {
-  attractToken++;
-  attractHost.classList.remove('live');
-  attractHost.classList.add('hidden');
-  attractRenderer?.destroy();
-  attractRenderer = null;
-  attractEngine = null;
-  attractHost.querySelectorAll('canvas').forEach((c) => c.remove());
-  syncBenchGrid();
-}
-
-async function runAttract(token: number) {
-  while (token === attractToken && attractRenderer && attractEngine) {
-    await wait(ATTRACT_MOVE_MS);
-    if (token !== attractToken) return;
-    // A hidden tab throttles requestAnimationFrame, so the renderer's
-    // animations would never settle and every queued move would pile up
-    // behind them. Wait it out instead.
-    if (document.hidden) continue;
-    const board = attractRenderer;
-    const game = attractEngine;
-    if (!board || !game) return;
-
-    if (game.gameOver) {
-      await wait(ATTRACT_RESTART_MS);
-      if (token !== attractToken || !attractRenderer || !attractEngine) return;
-      // Reload rather than rebuild: the renderer holds this engine object, and
-      // swapping it would mean tearing down a WebGL context every match.
-      attractEngine.loadSnapshot(newAttractEngine().getSnapshot());
-      attractRenderer.resetVisual();
-      attractRenderer.setTurnColor(PLAYER_THEMES[0].base, true);
-      continue;
-    }
-
-    const move = chooseMove(game, game.currentPlayer().id, ATTRACT_SKILL);
-    if (!move) return;
-    const result = game.applyMove(move.row, move.col);
-    await board.playEvents(result.events).catch(() => {});
-    if (token !== attractToken || !attractRenderer) return;
-    if (!game.gameOver) attractRenderer.setTurnColor(colorOf(game.currentPlayer().id).base);
-  }
+  if (cancel) cancel(prefetchIdle);
+  clearTimeout(prefetchIdle);
+  prefetchIdle = 0;
 }
 
 // ---------- Series / run bookkeeping ----------
@@ -1782,6 +2130,7 @@ function renderPills() {
     if (active) pill.classList.add('active');
     if (!p.isAlive) pill.classList.add('eliminated');
     if (isOffline(p.id)) pill.classList.add('offline');
+    if (onlineMode && p.id === myPlayerId) pill.classList.add('me');
     const orbCount = countOrbs(p.id);
     const held = engine!.heldBy(p.id);
     const powerDots = held.length
@@ -1804,8 +2153,19 @@ function renderPills() {
     }
   });
   playPillsEl.classList.toggle('crowded', !tray && count >= 4);
+  if (tray) keepActiveSeatInView();
   syncClockVisibility();
   renderPowerBar();
+}
+
+/** With more faces than fit, the row scrolls; the seat whose turn it is is
+ *  brought into view. Scrolled by hand (scrollIntoView would also scroll the
+ *  page around it). */
+function keepActiveSeatInView() {
+  const seat = playerTrayEl.querySelector<HTMLElement>('.seat.active');
+  if (!seat || playerTrayEl.scrollWidth <= playerTrayEl.clientWidth + 1) return;
+  const left = seat.offsetLeft - (playerTrayEl.clientWidth - seat.offsetWidth) / 2;
+  playerTrayEl.scrollTo({ left: Math.max(0, left), behavior: reducedMotion() ? 'auto' : 'smooth' });
 }
 
 /** Puts the tray in or out and hands the board exactly the height it needs.
@@ -1973,7 +2333,6 @@ function showBoardToast(text: string, color = 'var(--accent)') {
 /** The power being aimed, and the cell picked for it (tap again to confirm). */
 let aimingPower: PowerKey | null = null;
 let aimPick: { row: number; col: number } | null = null;
-let slamTimer: ReturnType<typeof setTimeout> | null = null;
 /** A card that has just been earned, drawn with its entrance once. */
 let freshPower: { player: number; power: PowerKey } | null = null;
 
@@ -2169,18 +2528,11 @@ function commitPower(power: PowerKey, row?: number, col?: number) {
   void applyAndAnimatePower(power, row, col);
 }
 
-/** The moment a power goes off: its name across the board. */
-function slamPower(power: PowerKey, player: number) {
+/** The moment a power goes off. No name card over the board: the power's own
+ *  animation says what it is, and a title on top of it got in the way. Just
+ *  a flash of its colour, its sound and a buzz. */
+function slamPower(power: PowerKey, _player: number) {
   const spec = POWERS[power];
-  const who = engine?.players.find((p) => p.id === player);
-  const by = onlineMode && player === myPlayerId ? 'You' : (who?.name ?? '');
-  powerSlamEl.style.setProperty('--pw', spec.color);
-  powerSlamEl.innerHTML = `<div class="ps-icon">${POWER_ICONS[power]}</div><div class="ps-name">${spec.name}</div><div class="ps-by">${escapeHtml(by)}</div>`;
-  powerSlamEl.classList.remove('go');
-  void powerSlamEl.offsetWidth;
-  powerSlamEl.classList.add('go');
-  if (slamTimer) clearTimeout(slamTimer);
-  slamTimer = setTimeout(() => powerSlamEl.classList.remove('go'), 1300);
   boardFlashEl.style.color = spec.color;
   boardFlashEl.classList.remove('pulse');
   void boardFlashEl.offsetWidth;
@@ -2715,6 +3067,8 @@ function runTurnClock(totalMs: number, autoPlay: boolean, leftMs = totalMs) {
     turnClockEl.classList.toggle('urgent', urgent);
     const whole = Math.ceil(left / 1000);
     if (urgent && whole > 0 && whole !== lastWholeSecond) {
+      // Nova notices the player sitting on a Blitz clock (never her own).
+      if (lastWholeSecond === -1 && commentator.active && engine.currentPlayer().id !== AI_PLAYER_ID) commentator.clockLow();
       lastWholeSecond = whole;
       sfx.clockTick(whole <= 1);
     }
@@ -2797,7 +3151,7 @@ function buildLocalPlayers(): PlayerConfig[] {
   const mode = GAME_MODES[modeKey];
   const players: PlayerConfig[] = [];
   for (let i = 0; i < numPlayers; i++) {
-    const theme = themeForSeat(i);
+    const theme = localTheme(i);
     const name = seatName(i);
     players.push({
       id: i,
@@ -2877,7 +3231,7 @@ function leaveGameScreen() {
   engine = null;
   animating = false;
   dailyMode = false;
-  dailyPuzzle = null;
+  dailyRun = null;
   puzzleHudEl.classList.add('hidden');
   boardToastEl.classList.remove('show');
 }
@@ -2985,21 +3339,25 @@ function beginIntro(o: { colors: number[]; hold?: boolean; startInFall?: boolean
 
 async function loadIntro(o: { colors: number[]; hold?: boolean; startInFall?: boolean; title?: string; sub?: string }): Promise<MatchIntro | null> {
   const token = introToken;
-  // The title screen's board and the intro would be two WebGL contexts.
-  cancelScheduledAttract();
-  stopAttract();
   sfx.unlock();
   sfx.preloadClips(Object.values(INTRO_CLIPS));
   // The board's chunk loads while the bomb falls, not after the flash.
   void import('./render3d/ThreeRenderer');
-  // The scene's chunk can take a moment on a first run; a black curtain goes
-  // up at once so the tap visibly did something.
+  // The opening sky (a painted curtain) goes up at once so the tap visibly did
+  // something, and it reaches the screen before the scene is built: building
+  // blocks the page for a beat, and with the chunk already cached the import
+  // used to resolve straight into it, so the tap looked frozen.
   const curtain = document.createElement('div');
-  curtain.className = 'match-intro in';
+  curtain.className = 'match-intro';
   document.body.appendChild(curtain);
+  void curtain.offsetWidth;
+  curtain.classList.add('in');
   let it: MatchIntro;
   try {
-    const { MatchIntro: Intro } = await import('./render3d/MatchIntro');
+    const [{ MatchIntro: Intro }] = await Promise.all([
+      import('./render3d/MatchIntro'),
+      new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0))),
+    ]);
     if (token !== introToken) {
       curtain.remove();
       return null;
@@ -3099,10 +3457,52 @@ let finaleGeneration = -1;
 const boardCrit = document.createElement('div');
 boardCrit.className = 'board-crit';
 boardCrit.setAttribute('aria-hidden', 'true');
+/**
+ * The white bloom itself, drawn once into a small canvas and scaled up by CSS.
+ * It used to be a CSS radial gradient, and Chrome paints a growing element at
+ * the largest size it will grow to, so the gradient was painted at about the
+ * whole screen times the phone's pixel density on the frame it appeared: a
+ * stall of a few hundred ms right at the peak of the takeover. A canvas is
+ * already a texture, so growing it costs nothing, and a soft gradient looks
+ * the same stretched.
+ */
+const boardCritGlow = document.createElement('canvas');
+boardCritGlow.width = boardCritGlow.height = 256;
+boardCrit.appendChild(boardCritGlow);
 document.body.appendChild(boardCrit);
+let boardCritDrawn = '';
+function drawCritGlow(css: string) {
+  if (css === boardCritDrawn) return;
+  const g = boardCritGlow.getContext('2d');
+  if (!g) return;
+  boardCritDrawn = css;
+  const m = /^#([0-9a-f]{6})$/i.exec(css.trim());
+  const n = m ? parseInt(m[1], 16) : 0x3ad9ff;
+  const [r, gr, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  // Toward white by `k` of the player's colour, as color-mix(in srgb) would.
+  const mix = (k: number) => `rgb(${Math.round(255 + (r - 255) * k)}, ${Math.round(255 + (gr - 255) * k)}, ${Math.round(255 + (b - 255) * k)})`;
+  const half = boardCritGlow.width / 2;
+  const grad = g.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0, '#fff');
+  grad.addColorStop(0.22, '#fff');
+  grad.addColorStop(0.38, mix(0.45));
+  grad.addColorStop(0.55, `rgba(${r}, ${gr}, ${b}, 0.55)`);
+  grad.addColorStop(0.7, `rgba(${r}, ${gr}, ${b}, 0)`);
+  g.clearRect(0, 0, half * 2, half * 2);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, half * 2, half * 2);
+}
+// Kept on its own, fully transparent layer from the start (nothing is drawn
+// for it at opacity 0). Creating that layer is what costs, so it is never
+// left for the frame the white-out starts on, or for the winning capture.
+boardCrit.classList.add('primed');
+// Its 2D context too: making one is the slow part, redrawing in the
+// winner's colour is not.
+drawCritGlow('#ffffff');
 function boardCritical(state: 'on' | 'off' | 'fade', css = '') {
   const host = document.getElementById('board-host');
   if (state === 'on') {
+    drawCritGlow(css);
     boardCrit.style.setProperty('--pc', css);
     boardCrit.classList.remove('fade');
     // Restart the animation even if a previous one was left at its end.
@@ -3120,6 +3520,31 @@ function boardCritical(state: 'on' | 'off' | 'fade', css = '') {
 }
 let victory: VictoryCinematic | null = null;
 let victoryToken = 0;
+/** The victory film's code. Fetched in a quiet moment early in the match (see
+ *  mountGame), so the win never waits on it, and never parses it mid-cascade. */
+let victoryModule: Promise<typeof import('./render3d/VictoryCinematic')> | null = null;
+function loadVictoryModule() {
+  victoryModule ??= import('./render3d/VictoryCinematic').catch((err) => {
+    victoryModule = null; // try again next time
+    throw err;
+  });
+  return victoryModule;
+}
+/** Where the winning move's reaction stopped (the rules end a cascade the
+ *  moment it wins). The win flare and the takeover start from there, so the
+ *  reaction carries on from where it was rather than restarting elsewhere. */
+let winOrigin: { row: number; col: number } | null = null;
+
+/** The last cell a move's events touched: the last blast, or the cell played. */
+function reactionEnd(events: MoveEvent[]): { row: number; col: number } | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i] as { type: string; row?: number; col?: number };
+    if ((ev.type === 'explode' || ev.type === 'place' || ev.type === 'usePower') && ev.row !== undefined && ev.col !== undefined) {
+      return { row: ev.row, col: ev.col };
+    }
+  }
+  return null;
+}
 let victorySounds: ClipHandle[] = [];
 const winHeroEl = $('win-hero');
 
@@ -3185,12 +3610,13 @@ async function playVictory(o: {
   view: { eyebrow: string; name: string; verb: string };
   winners: { key: string; name: string; css: string }[];
   afterBoard: (() => void) | null;
+  origin: { row: number; col: number } | null;
 }) {
   dropVictory();
   const token = victoryToken;
   const live = () => token === victoryToken && o.generation === soundGeneration;
   sfx.preloadClips([...Object.values(VICTORY_CLIPS), INTRO_CLIPS.whistle]);
-  const load = import('./render3d/VictoryCinematic');
+  const load = loadVictoryModule();
   // The takeover: once the winning cascade has played out, the winner's colour
   // floods the board, the board overloads to white, and the film opens on that
   // white (renderer.finale). Without it the glow simply swells over the board.
@@ -3203,12 +3629,16 @@ async function playVictory(o: {
     boardCritical('on', o.css);
   };
   if (!takeover) boardCritical('on', o.css);
-  else finaleGeneration = o.generation;
+  else {
+    finaleGeneration = o.generation;
+    drawCritGlow(o.css);
+  }
   const finale = (async () => {
     if (!takeover || !board) return;
     await Promise.race([winCascade, new Promise((r) => setTimeout(r, 6000))]);
     if (!live()) return;
     await board.finale(o.winnerId, {
+      from: o.origin ?? undefined,
       onWave: (wave, cells, heat) => {
         if (!live()) return;
         // The board's own blasts, climbing the scale as the reaction runs on.
@@ -3235,16 +3665,33 @@ async function playVictory(o: {
   const plain = () => {
     boardCritical('fade');
     renderer?.endFinale();
+    renderer?.setSuspended(false);
     if (!live()) return;
     screenWin.classList.remove('cine', 'cine-playing');
     sfx.win();
     showOverlay(screenWin);
     o.afterBoard?.();
   };
+  // The film is built only once the screen is white and still. Building it
+  // creates a second WebGL context and compiles its shaders, which stalls the
+  // main thread for a moment (a few hundred ms on a phone) however it is
+  // sliced; done during the winning capture or the takeover, that stall was
+  // the stutter at the best moment of the match. Under the white nothing is
+  // moving, and the board, which nobody can see, stops drawing meanwhile.
+  await whiteOut();
+  if (!live()) {
+    boardCritical('fade');
+    return;
+  }
+  renderer?.setSuspended(true);
   let cine: VictoryCinematic;
   try {
     const { VictoryCinematic: Cinematic } = await load;
-    if (!live()) return;
+    if (!live()) {
+      boardCritical('fade');
+      renderer?.setSuspended(false);
+      return;
+    }
     const winners: VictoryWinner[] = o.winners.map((w) => ({ svg: characterSvg(w.key, 256), name: w.name, css: w.css }));
     cine = new Cinematic({
       detail: currentDetail(),
@@ -3274,18 +3721,15 @@ async function playVictory(o: {
     });
   } catch (err) {
     console.warn('[victory] skipped:', err);
-    await whiteOut();
     plain();
     return;
   }
-  // Shaders and textures go to the GPU while the board's takeover still
-  // plays, so the film itself never stalls. A slow device gets 2.5 s at most.
-  await Promise.all([
-    Promise.race([cine.prepare().catch(() => undefined), new Promise((r) => setTimeout(r, 2500))]),
-    whiteOut(),
-  ]);
+  // Shaders and textures to the GPU before the first frame, so the film
+  // itself never stalls. A slow device gets 2.5 s at most.
+  await Promise.race([cine.prepare().catch(() => undefined), new Promise((r) => setTimeout(r, 2500))]);
   if (!live()) {
     boardCritical('fade');
+    renderer?.setSuspended(false);
     void cine.close();
     return;
   }
@@ -3446,11 +3890,8 @@ async function mountGame(
   // Only startDailyPuzzle mounts a puzzle; every other way onto a board is a
   // normal match and clears any puzzle left over.
   dailyMode = opts.daily === true;
-  if (!dailyMode) dailyPuzzle = null;
+  if (!dailyMode) dailyRun = null;
   puzzleHudEl.classList.toggle('hidden', !dailyMode);
-  // Two WebGL contexts for one board is one too many, and the attract match
-  // has no reason to keep running once a real one is starting.
-  stopAttract();
   stopTurnClock();
   hideChain();
   // Hidden on every mount; the online paths turn it back on via
@@ -3478,6 +3919,8 @@ async function mountGame(
   // mounting a board over whatever screen they moved on to.
   if (engine !== newEngine) return false;
   renderer = new Renderer(engine, colorOf, style);
+  // The victory film's code, fetched while nothing much is happening.
+  if (victoryEnabled()) window.setTimeout(() => void loadVictoryModule().catch(() => {}), 4000);
   await renderer.init(boardHost);
   renderer.onStats = (fps) => {
     fpsMeterEl.textContent = `${fps} FPS`;
@@ -3524,6 +3967,9 @@ function exposeDebug() {
       get net() {
         return net;
       },
+      get intro() {
+        return intro;
+      },
       sfx,
       haptics,
       nova,
@@ -3531,6 +3977,8 @@ function exposeDebug() {
       onCellTapLocal,
       onCellTapOnline,
       onCellTapLesson,
+      armPower,
+      renderPowerBar,
     };
   }
 }
@@ -3611,6 +4059,7 @@ async function runTurn(apply: () => MoveResult): Promise<MoveResult | null> {
   endAiming();
   const result = apply();
   const myGeneration = soundGeneration;
+  winOrigin = result.gameOver ? reactionEnd(result.events) : null;
   if (!result.events.length) {
     // Not a legal power any more (a stale tap): nothing happened.
     animating = false;
@@ -3839,7 +4288,9 @@ function showWin(winnerId: number) {
   // The board settles on the winner at the moment the win is revealed, rather
   // than waiting for the rest of the cascade to finish animating.
   renderer?.setTurnColor(theme.base);
-  if (!reducedMotion()) renderer?.celebrate(winnerId);
+  const origin = winOrigin;
+  winOrigin = null;
+  if (!reducedMotion()) renderer?.celebrate(winnerId, origin ?? undefined);
 
   // Series bookkeeping has to land before the card is composed, so the score
   // it prints includes the game that just finished.
@@ -3944,6 +4395,7 @@ function showWin(winnerId: number) {
         css: colorOf(id).css,
       })),
       afterBoard,
+      origin,
     });
     return;
   }
@@ -4064,9 +4516,8 @@ function showAccountSkeleton() {
   accountStripEl.classList.remove('hidden');
   accountStripEl.classList.add('is-loading');
   accountStripEl.innerHTML =
-    '<div class="skeleton skeleton-emblem"></div>' +
-    '<div class="skeleton-meta">' +
-    '<div class="skeleton skeleton-line w-40"></div>' +
+    '<div class="skeleton deck-me-av"></div>' +
+    '<div class="deck-me-meta">' +
     '<div class="skeleton skeleton-line w-70"></div>' +
     '<div class="skeleton skeleton-line w-90"></div>' +
     '</div>';
@@ -4089,29 +4540,20 @@ function renderAccountStrip() {
   accountStripEl.classList.add('is-in');
 
   const rank = rankFor(p.rating);
-  const next = nextRankAt(p.rating);
-  const toNext = next === null ? null : next - p.rating;
-  const progress = Math.round(rankProgress(p.rating) * 100);
+  if (!screenRanked.classList.contains('hidden')) renderRankedPage();
 
+  // The deck's profile chip: who you are about to play as, and where you
+  // stand. The full rank card (record, progress, friend code) lives on the
+  // profile and standings pages; this is the at-a-glance version.
   accountStripEl.innerHTML =
-    `<div class="rank-emblem">${rankBadgeSvg(rank, 62)}</div>` +
-    `<div class="rank-meta">` +
-    // The name leads now: with the input collapsed, this card is the only
-    // place the player can confirm who they are about to play as.
-    `<div class="rank-who">` +
-    `<span class="rank-player">${escapeHtml(p.name)}</span>` +
-    `<button id="name-edit-btn" class="mini-btn" aria-controls="name-field">Edit</button>` +
+    `<div class="deck-me-av">${avatarSvg(p.avatar || DEFAULT_AVATAR, 92)}</div>` +
+    `<div class="deck-me-meta">` +
+    `<div class="deck-me-who">` +
+    `<span class="deck-me-name">${escapeHtml(p.name)}</span>` +
+    `<button id="name-edit-btn" class="deck-edit" aria-controls="name-field" aria-label="Edit name">${ICON_EDIT}</button>` +
     `</div>` +
-    `<div class="rank-name" style="color:${rank.css}">${rank.name}</div>` +
-    `<div class="rank-stats"><span class="av">${p.rating}</span> pts · ${p.wins}W / ${p.losses}L</div>` +
-    // scaleX rather than width: a transform animates on the compositor,
-    // where width re-runs layout on every frame.
-    `<div class="rank-bar"><span style="transform:scaleX(${progress / 100});background:${rank.css}"></span></div>` +
-    `<div class="rank-next">${
-      toNext === null ? 'Top tier' : `${toNext} pts to ${rankFor(next!).name}`
-    }</div>` +
-    `</div>` +
-    `<div class="rank-code">friend code<b>${escapeHtml(p.friendCode)}</b></div>`;
+    `<div class="deck-me-rank" style="color:${rank.css}">${rankBadgeSvg(rank, 18)}<span>${rank.name} · ${p.rating} pts</span></div>` +
+    `</div>`;
 
   // Rebuilt with the strip, so it is bound here rather than once at boot.
   document.getElementById('name-edit-btn')?.addEventListener('click', () => {
@@ -4156,51 +4598,127 @@ async function ensureAccount() {
   // card, and Edit if they want it back. `renderAccountStrip` has to run first:
   // with no account there is no strip, and hiding the field as well would leave
   // an offline player nothing at all.
-  //
-  // The request flag wins over both. Somebody who pressed "Change name" is
-  // owed the field regardless of whether they already have a name — and it has
-  // to be honoured *here*, after the account round trip, because this function
-  // is what closes the field and it would otherwise undo a caller that opened
-  // it a moment earlier.
-  if (wantsRename) {
-    wantsRename = false;
-    setNameFieldOpen(true);
-  } else {
-    setNameFieldOpen(!account.profile || !callsign);
-  }
+  setNameFieldOpen(!account.profile || !callsign);
 }
 
 const rankHeroEl = $('rank-hero');
 const rankLadderEl = $('rank-ladder');
+const rankProgEl = $('rank-prog');
+const rankCapEl = $('rank-track-cap');
+const ranksWorldEl = $('ranks-world-n');
 
-/** The top of the Ranks page: your emblem, how far into the tier you are, and
- *  the whole ladder with your place on it. */
+/** Set when the Ranks tab opens. The next render that has an account plays the
+ *  entrance: the emblem lands, a shock ring goes out, the points count up, the
+ *  bar fills and the tiers light up to yours. Switching World/Friends doesn't. */
+let rankEnterPending = false;
+/** What the hero last showed, so a re-render with nothing new is skipped
+ *  rather than restarting the entrance halfway through. */
+let rankHeroKey = '';
+let rankEnterTimer = 0;
+let rankCountRaf = 0;
+/** The world board, kept for the World readout while Friends is showing. */
+let worldRows: Awaited<ReturnType<typeof account.worldBoard>> | null = null;
+
+/** The top of the Ranks page: your emblem on a stage, the tier in its own
+ *  metal, the bar to the next tier, and all seven tiers on a track. */
 function renderRankHero() {
   const me = account.profile;
   const rating = me?.rating ?? 0;
   const rank = rankFor(rating);
-  const next = nextRankAt(rating);
+  const idx = RANKS.indexOf(rank);
+  const next = RANKS[idx + 1] ?? null;
   const progress = rankProgress(rating);
-  if (me) {
-    rankHeroEl.innerHTML =
-      `<div class="rh-emblem">${rankBadgeSvg(rank, 112)}</div>` +
-      `<div class="rh-meta">` +
-      `<div class="rh-tier" style="color:${rank.css}">${rank.name}</div>` +
-      `<div class="rh-rating"><b>${rating}</b> pts · ${me.wins}W ${me.losses}L</div>` +
-      `<div class="rh-bar"><span style="transform:scaleX(${progress.toFixed(3)});background:${rank.css}"></span></div>` +
-      `<div class="rh-next">${next === null ? 'Top tier — hold it' : `${next - rating} pts to ${rankFor(next).name}`}</div>` +
-      `</div>`;
-  } else {
-    rankHeroEl.innerHTML =
-      `<div class="rh-emblem dim">${rankBadgeSvg(RANKS[0], 112)}</div>` +
-      `<div class="rh-meta"><div class="rh-tier">Unranked</div>` +
-      `<div class="rh-next">Everyone starts Unranked at 0 points. Play ranked matches online to climb: finishing higher earns more. Private rooms and the computer do not count.</div></div>`;
+  const enter = rankEnterPending && !!me;
+  if (enter) rankEnterPending = false;
+  const key = `${me?.id ?? '-'}|${rating}|${me?.wins ?? 0}|${me?.losses ?? 0}`;
+  if (key === rankHeroKey && !enter) return;
+  rankHeroKey = key;
+
+  const [m0, m1, m2] = RANK_METAL[rank.key] ?? RANK_METAL.unranked;
+  screenBoards.style.setProperty('--m0', m0);
+  screenBoards.style.setProperty('--m1', m1);
+  screenBoards.style.setProperty('--m2', m2);
+
+  rankHeroEl.classList.toggle('is-off', !me);
+  rankHeroEl.innerHTML =
+    `<div class="rs-rings" aria-hidden="true"><i></i><i></i><i></i><b></b></div>` +
+    `<div class="rs-emblem">${rankBadgeSvg(rank, 220)}</div>` +
+    `<h2 class="rs-tier wordmark metal" data-text="${rank.name}">${rank.name}</h2>` +
+    (me
+      ? `<div class="rs-pts"><b id="rank-pts">${rating}</b> pts<i>·</i>${me.wins}W ${me.losses}L</div>`
+      : `<p class="rs-note">Everyone starts Unranked. Play ranked matches online to climb; private rooms and the computer don't count.</p>`);
+
+  rankProgEl.innerHTML = next
+    ? `<span class="rp-end">${rankBadgeSvg(rank, 40)}</span>` +
+      `<div class="rp-bar" role="progressbar" aria-label="Progress to ${next.name}" aria-valuemin="${rank.min}" aria-valuemax="${next.min}" aria-valuenow="${rating}"><s style="--p:${progress.toFixed(4)}"></s><u></u><u></u><u></u></div>` +
+      `<span class="rp-end">${rankBadgeSvg(next, 40)}</span>` +
+      `<div class="rp-lbl"><span>${rank.min} pts</span><span class="rp-to"><b style="color:${next.css}">${next.min - rating}</b> to ${next.name}</span><span>${next.min} pts</span></div>`
+    : `<span class="rp-end">${rankBadgeSvg(rank, 40)}</span>` +
+      `<div class="rp-bar" role="progressbar" aria-label="Top tier" aria-valuenow="${rating}"><s style="--p:1"></s><u></u><u></u><u></u></div>` +
+      `<span class="rp-end">${rankBadgeSvg(rank, 40)}</span>` +
+      `<div class="rp-lbl"><span>${rank.min} pts</span><span class="rp-to">Top tier · hold it</span><span>${rating} pts</span></div>`;
+
+  rankLadderEl.innerHTML =
+    `<span class="rt-line" aria-hidden="true"><s style="--f:${(idx / (RANKS.length - 1)).toFixed(4)}"></s></span>` +
+    RANKS.map(
+      (r, i) =>
+        `<button type="button" class="rt-tier ${i === idx ? 'now' : i < idx ? 'done' : 'locked'}" data-tier="${i}" style="--i:${i}" aria-label="${r.name}, ${r.min} points and up">${rankBadgeSvg(r, 44)}</button>`,
+    ).join('');
+  setRankCap(idx);
+
+  if (enter) playRankEnter(rating);
+}
+
+/** The line under the tier track: the chosen tier, its threshold, and where
+ *  you stand against it. Defaults to your own tier; tapping another shows it. */
+function setRankCap(i: number) {
+  const rating = account.profile?.rating ?? 0;
+  const idx = RANKS.indexOf(rankFor(rating));
+  const r = RANKS[i];
+  if (!r) return;
+  rankLadderEl.querySelectorAll('.rt-tier').forEach((el, j) => el.classList.toggle('sel', j === i));
+  const where = i === idx ? 'You are here' : i < idx ? 'Passed' : `${r.min - rating} pts away`;
+  rankCapEl.innerHTML = `<b style="color:${r.css}">${r.name}</b><i>·</i><span>${r.min}+ pts</span><i>·</i><span>${where}</span>`;
+}
+
+rankLadderEl.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLElement>('.rt-tier');
+  if (!btn) return;
+  sfx.buttonTap();
+  setRankCap(Number(btn.dataset.tier));
+});
+
+function playRankEnter(rating: number) {
+  clearTimeout(rankEnterTimer);
+  cancelAnimationFrame(rankCountRaf);
+  screenBoards.classList.remove('rank-enter');
+  if (reducedMotion()) return;
+  void screenBoards.offsetWidth; // restart the CSS entrance
+  screenBoards.classList.add('rank-enter');
+  rankEnterTimer = window.setTimeout(() => screenBoards.classList.remove('rank-enter'), 2600);
+  const el = document.getElementById('rank-pts');
+  if (!el || rating <= 0) return;
+  // The readout ticks up with the bar, so the number is earned on screen.
+  const t0 = performance.now() + 450;
+  const dur = 1000;
+  el.textContent = '0';
+  const step = (now: number) => {
+    const k = Math.min(1, Math.max(0, (now - t0) / dur));
+    el.textContent = String(Math.round(rating * (1 - Math.pow(1 - k, 3))));
+    if (k < 1) rankCountRaf = requestAnimationFrame(step);
+  };
+  rankCountRaf = requestAnimationFrame(step);
+}
+
+/** World position, from the world board (the relay serves the top 100). */
+function renderWorldPos() {
+  const me = account.profile;
+  if (!me || !worldRows) {
+    ranksWorldEl.textContent = '—';
+    return;
   }
-  const current = me ? RANKS.indexOf(rank) : -1;
-  rankLadderEl.innerHTML = RANKS.map((r, i) => {
-    const state = i === current ? 'now' : i < current ? 'done' : 'locked';
-    return `<div class="rl-tier ${state}"><span class="rl-emblem">${rankBadgeSvg(r, 40)}</span><span class="rl-name">${r.name}</span><span class="rl-min">${r.min || 0}+</span></div>`;
-  }).join('');
+  const i = worldRows.findIndex((r) => r.id === me.id);
+  ranksWorldEl.innerHTML = i >= 0 ? `<em>#</em>${i + 1}` : me.rating > 0 && worldRows.length >= 100 ? '100+' : '—';
 }
 
 /** Friend code card: big, copyable, shareable. */
@@ -4244,31 +4762,53 @@ async function renderBoards() {
   const me = account.profile;
   renderRankHero();
   renderFriendCard();
+  renderWorldPos();
 
   try {
-    const rows = boardTab === 'world' ? await account.worldBoard() : await account.friendsBoard();
+    const tab = boardTab;
+    const rows = tab === 'world' ? await account.worldBoard() : await account.friendsBoard();
+    if (tab === 'world') {
+      worldRows = rows;
+      renderWorldPos();
+    } else if (!worldRows) {
+      void account
+        .worldBoard()
+        .then((r) => {
+          worldRows = r;
+          renderWorldPos();
+        })
+        .catch(() => {});
+    }
     if (rows.length === 0) {
       boardRowsEl.innerHTML =
-        boardTab === 'world'
+        tab === 'world'
           ? '<div class="board-empty">Nobody has earned ranked points yet. Ranked matches count towards the ladder; private rooms do not.</div>'
           : '<div class="board-empty">No friends yet. Share your code below, or add someone else’s.</div>';
       return;
     }
-    boardRowsEl.innerHTML = rows
-      .map((r, i) => {
-        const mine = me && r.id === me.id;
-        const rank = rankFor(r.rating);
-        const podium = i < 3 ? ` podium p${i + 1}` : '';
-        return `<div class="board-row${mine ? ' me' : ''}${podium}">
-          <span class="bpos">${i + 1}</span>
+    const row = (r: (typeof rows)[number], pos: string, i: number, extra = '') => {
+      const mine = me && r.id === me.id;
+      const rank = rankFor(r.rating);
+      return `<div class="board-row${mine ? ' me' : ''}${extra}" style="--i:${Math.min(i, 14)}">${mine ? '<span class="me-fade" aria-hidden="true"></span><span class="me-glass" aria-hidden="true"></span>' : ''}
+          <span class="bpos">${pos}</span>
           <span class="bavatar">${avatarSvg(r.avatar || defaultAvatarFor(r.id), 34)}</span>
           <span class="bname">${escapeHtml(r.name)}${mine ? ' <i>you</i>' : ''}</span>
           <span class="bstat"><span class="brank" style="color:${rank.css}">${rank.name}</span> · ${r.wins}W · best ×${r.bestChain}</span>
           <span class="bbadge">${rankBadgeSvg(rank, 30)}</span>
           <span class="brating">${r.rating}</span>
         </div>`;
-      })
-      .join('');
+    };
+    let html = rows.map((r, i) => row(r, String(i + 1), i, i < 3 ? ` podium p${i + 1}` : '')).join('');
+    // Off the top 100, you still see your own line at the foot of the board.
+    if (tab === 'world' && me && !rows.some((r) => r.id === me.id)) {
+      html += row(
+        { id: me.id, name: me.name, rating: me.rating, wins: me.wins, matches: me.matches, bestChain: me.bestChain, avatar: me.avatar },
+        rows.length >= 100 && me.rating > 0 ? '100+' : '—',
+        rows.length,
+        ' pinned',
+      );
+    }
+    boardRowsEl.innerHTML = html;
   } catch {
     boardRowsEl.innerHTML = '<div class="board-empty">Could not load standings.</div>';
   }
@@ -4311,29 +4851,42 @@ $('friend-add-btn').addEventListener('click', async () => {
  * that saves invisibly is one people re-type every visit to be sure.
  */
 async function saveCallsign(announce: boolean) {
-  const name = nameInput.value.trim().slice(0, MAX_CALLSIGN_LENGTH);
-  if (!name) {
+  const raw = nameInput.value;
+  if (!raw.trim()) {
     nameInput.value = callsign;
     return;
   }
-  if (name === callsign && !announce) return;
+  if (raw.trim().slice(0, MAX_CALLSIGN_LENGTH) === callsign && !announce) return;
+  const result = await commitCallsign(raw);
+  if (result.error || announce) flashNameNote(result.message);
+}
+
+/**
+ * The save itself, shared by the Online field and the Profile rename. Returns
+ * what happened in words the caller can show where the player is looking.
+ */
+async function commitCallsign(raw: string): Promise<{ ok: boolean; error: boolean; message: string }> {
+  const name = raw.trim().slice(0, MAX_CALLSIGN_LENGTH);
+  if (!name) return { ok: false, error: true, message: 'Type a name first.' };
   callsign = name;
+  nameInput.value = name;
   persistPrefs();
+  renderProfileStrip();
 
   if (!account.isSignedIn) {
     // No account yet — it will be minted under this name the first time the
     // player does something online.
-    if (announce) flashNameNote('Saved on this device.');
-    return;
+    return { ok: true, error: false, message: 'Saved on this device.' };
   }
   try {
     await account.rename(name);
     renderAccountStrip();
-    if (announce) flashNameNote('Saved.');
+    renderProfileStrip();
+    return { ok: true, error: false, message: 'Saved.' };
   } catch (err) {
     // The local half already succeeded, so say what is actually true rather
     // than implying nothing was kept.
-    flashNameNote(err instanceof Error ? err.message : 'Saved here, but the ladder could not be reached.');
+    return { ok: true, error: true, message: err instanceof Error ? err.message : 'Saved here, but the ladder could not be reached.' };
   }
 }
 
@@ -4362,7 +4915,7 @@ $('open-ranked-btn').addEventListener('click', () => {
   clearOnlineError();
   setQuickSearching(false);
   hideQuickFallback();
-  renderQuickPreview();
+  renderRankedPage();
   showScreen(screenRanked);
   void renderPresence();
 });
@@ -4399,27 +4952,184 @@ let quickBoardSize: BoardSizeKey | 'auto' = 'auto';
 let quickPlayers: RankedPlayers = 2;
 const quickPlayersGroup = $('quick-players-group');
 const quickPointsEl = $('quick-points');
+const RANKED_KEY = 'cr-ranked-prefs';
+const RANKED_MODE_NOTES: Record<RankedMode, string> = {
+  classic: 'Pure chains',
+  power: 'Engineered board',
+  blitz: '5 s a turn',
+  chaos: 'Powers on',
+};
+/** Ranked mode cards in the order a player climbs through them. */
+const RANKED_ORDER: RankedMode[] = ['classic', 'blitz', 'chaos', 'power'];
+/** Searchers per lobby size, from the last presence check. */
+let rankedSearching: Record<string, number> = {};
 
-/** The points table for the chosen player count, so a player knows what a
- *  finish is worth before they queue. */
-function renderQuickPoints() {
-  if (GAME_MODES[quickMode].fun) {
-    quickPointsEl.innerHTML = '<span class="pt fun"><b>Fun mode</b>no points won or lost</span>';
-    return;
-  }
-  const table = PLACE_POINTS[quickPlayers];
-  quickPointsEl.innerHTML =
-    table
-      .map((pts, i) => `<span class="pt ${pts >= 0 ? 'up' : 'down'}"><b>${ordinal(i + 1)}</b>${pts > 0 ? '+' : ''}${pts}</span>`)
-      .join('') + `<span class="pt down left"><b>Leave</b>${LEAVE_PENALTY}</span>`;
+try {
+  const raw = JSON.parse(localStorage.getItem(RANKED_KEY) || '{}') as { players?: unknown; mode?: unknown; size?: unknown };
+  if (isRankedPlayers(raw.players)) quickPlayers = raw.players;
+  if (isRankedMode(raw.mode)) quickMode = raw.mode;
+  if (raw.size === 'auto' || raw.size === 'small' || raw.size === 'medium' || raw.size === 'large') quickBoardSize = raw.size;
+} catch {
+  /* first visit */
 }
 
-onSegmentPick(quickPlayersGroup, (el) => {
-  const n = Number(el.dataset.players);
-  quickPlayers = (n === 3 || n === 4 ? n : 2) as RankedPlayers;
+function saveRankedPrefs() {
+  try {
+    localStorage.setItem(RANKED_KEY, JSON.stringify({ players: quickPlayers, mode: quickMode, size: quickBoardSize }));
+  } catch {
+    /* private mode */
+  }
+}
+
+/** The board a lobby this size really gets: the relay never gives five or
+ *  more players the small board, and seven or more always play the large. */
+function rankedBoardFor(players: number, size: BoardSizeKey | 'auto'): BoardSizeKey | 'auto' {
+  if (players >= 7) return 'large';
+  if (players >= 5 && size === 'small') return 'medium';
+  return size;
+}
+
+function rankedMode(): RankedMode {
+  return isRankedMode(quickMode) ? quickMode : 'classic';
+}
+
+const ICON_FLAME =
+  '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M13.2 1.5c.4 3-1 4.7-2.5 6.4C9.3 9.5 7.8 11.2 8.4 14c-1.3-.6-2.1-1.9-2.2-3.4C4.8 12.3 4 14.3 4 16.2 4 20.4 7.6 23 12 23s8-2.6 8-6.8c0-3-1.6-5.2-3.3-7.2-.3 1.4-1 2.4-2 2.9.6-3.9-.3-7.4-1.5-10.4Zm-1 12.7c.2 1.7 2.6 2.4 2.6 4.7 0 1.6-1.3 2.8-2.8 2.8s-2.8-1.1-2.8-2.6c0-2 1.9-2.8 3-4.9Z"/></svg>';
+
+/** Your rank: emblem, tier and division in its metal, points, the bar to the
+ *  next division, record and win streak. */
+function renderRkCard() {
+  const el = document.getElementById('rk-card');
+  if (!el) return;
+  const me = account.profile;
+  const rating = me?.rating ?? 0;
+  const step = rankStep(rating);
+  const [m0, m1, m2] = RANK_METAL[step.rank.key] ?? RANK_METAL.unranked;
+  el.style.setProperty('--m0', m0);
+  el.style.setProperty('--m1', m1);
+  el.style.setProperty('--m2', m2);
+  const streak = me?.streak ?? 0;
+  const games = me ? me.wins + me.losses : 0;
+  const winRate = games ? Math.round((me!.wins / games) * 100) : 0;
+  el.classList.toggle('is-off', !me);
+  el.innerHTML =
+    `<div class="rk-emblem">${rankBadgeSvg(step.rank, 104)}${step.division ? `<span class="rk-div">${step.division}</span>` : ''}</div>` +
+    `<div class="rk-info">` +
+    `<span class="rk-k">Your rank</span>` +
+    `<b class="rk-tier">${step.label}</b>` +
+    `<span class="rk-pts"><b>${rating}</b> pts${me ? `<i>·</i>${me.wins}W ${me.losses}L<i>·</i>${winRate}%` : ''}</span>` +
+    `<div class="rk-bar" role="progressbar" aria-label="Progress to ${step.nextLabel ?? 'the top'}" aria-valuemin="${step.min}" aria-valuemax="${step.nextAt ?? rating}" aria-valuenow="${rating}"><s style="--p:${step.progress.toFixed(4)}"></s></div>` +
+    `<span class="rk-next">${step.nextAt !== null ? `<b>${step.nextAt - rating}</b> to ${step.nextLabel}` : 'Top tier. Hold it.'}</span>` +
+    `</div>` +
+    (streak > 0
+      ? `<span class="rk-streak" title="Win streak">${ICON_FLAME}${streak}<small>+${streakBonus(streak)}</small></span>`
+      : '');
+}
+
+/** Lobby sizes: a key for each, what winning it pays in this mode, and how
+ *  many are searching for it right now. */
+function renderRkLobby() {
+  const mode = rankedMode();
+  quickPlayersGroup.innerHTML = RANKED_PLAYER_COUNTS.map((n) => {
+    const win = pointsFor(n, 1, false, mode, account.profile?.streak ?? 0);
+    const searching = rankedSearching[String(n)] ?? 0;
+    return (
+      `<button type="button" class="rk-n${n === quickPlayers ? ' active' : ''}" data-players="${n}" aria-pressed="${n === quickPlayers}" aria-label="${n === 2 ? 'One versus one' : `${n} players`}, win ${win} points">` +
+      `<b>${n === 2 ? '1v1' : n}</b><small>+${win}</small>` +
+      (searching > 0 ? `<i class="rk-srch" title="${searching} searching">${searching}</i>` : '') +
+      `</button>`
+    );
+  }).join('');
+  const note = document.getElementById('rk-lobby-note');
+  if (note) {
+    note.textContent =
+      quickPlayers === 2
+        ? 'Head to head. Win and you take the points.'
+        : `A ${quickPlayers}-player free-for-all. The top ${PLACE_POINTS[quickPlayers].filter((v) => v > 0).length} gain points; the bigger the lobby, the bigger the win.`;
+  }
+}
+
+/** The four ranked modes, each carrying its multiplier. */
+function renderRkModes() {
+  quickModeGroup.innerHTML = '';
+  for (const key of RANKED_ORDER) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `cpu-mode rk-mode${key === quickMode ? ' active' : ''}`;
+    btn.dataset.mode = key;
+    btn.setAttribute('aria-pressed', String(key === quickMode));
+    btn.innerHTML =
+      modeTileHtml(key, RANKED_MODE_NOTES[key], `<span class="rk-mult${MODE_MULTIPLIER[key] > 1 ? ' up' : ''}">×${MODE_MULTIPLIER[key].toFixed(1)}</span>`);
+    btn.addEventListener('click', () => {
+      sfx.unlock();
+      sfx.buttonTap();
+      if (key !== quickMode) selectQuickMode(key);
+    });
+    quickModeGroup.appendChild(btn);
+  }
+}
+
+/** What every finish is worth in exactly this lobby and mode, your streak
+ *  included, so nothing about the result is a surprise. */
+function renderQuickPoints() {
+  const mode = rankedMode();
+  const streak = account.profile?.streak ?? 0;
+  const table = PLACE_POINTS[quickPlayers];
+  quickPointsEl.style.setProperty('--cols', String(Math.min(5, table.length + 1)));
+  quickPointsEl.innerHTML =
+    table
+      .map((_, i) => {
+        const pts = pointsFor(quickPlayers, i + 1, false, mode, streak);
+        const base = basePoints(quickPlayers, i + 1);
+        return `<span class="pt ${pts > 0 ? 'up' : pts < 0 ? 'down' : 'even'}${i === 0 ? ' top' : ''}"><b>${ordinal(i + 1)}</b>${pts > 0 ? '+' : ''}${pts}${pts > 0 && pts !== base ? `<s>${base}</s>` : ''}</span>`;
+      })
+      .join('') + `<span class="pt down left"><b>Leave</b>${leavePenalty(quickPlayers)}</span>`;
+  const note = document.getElementById('rk-reward-note');
+  if (note) {
+    const parts = [];
+    if (MODE_MULTIPLIER[mode] > 1) parts.push(`<b>${GAME_MODES[mode].name} ×${MODE_MULTIPLIER[mode].toFixed(1)}</b> on every gain`);
+    else parts.push('Classic pays the base points');
+    if (streak > 0) parts.push(`<b>${ICON_FLAME} ${streak} streak</b> +${streakBonus(streak)} on your next gain`);
+    else parts.push('Win in a row to build a streak bonus, up to +25');
+    parts.push('losses are never multiplied');
+    note.innerHTML = parts.join('<i>·</i>');
+  }
+}
+
+/** Board sizes this lobby can actually get. */
+function renderRkBoard() {
+  quickSizeGroup.querySelectorAll<HTMLButtonElement>('.segment').forEach((b) => {
+    const size = b.dataset.size as BoardSizeKey | 'auto';
+    const forced = quickPlayers >= 7;
+    const allowed = forced ? size === 'large' : rankedBoardFor(quickPlayers, size) === size || size === 'auto';
+    b.disabled = !allowed;
+    b.classList.toggle('active', forced ? size === 'large' : size === rankedBoardFor(quickPlayers, quickBoardSize));
+  });
+}
+
+function renderRankedPage() {
+  renderRkCard();
+  renderRkLobby();
+  renderRkModes();
   renderQuickPoints();
+  renderRkBoard();
+  renderQuickPreview();
+  const win = pointsFor(quickPlayers, 1, false, rankedMode(), account.profile?.streak ?? 0);
+  $('rk-go-sub').textContent = `${quickPlayers === 2 ? '1v1' : `${quickPlayers} players`} · ${GAME_MODES[quickMode].name} · win +${win}`;
+  $('rk-foot').textContent = `Ranked rooms are private: you meet players searching the same lobby size and mode. Auto takes any board, so you match faster. Leaving or missing three turns costs ${-leavePenalty(quickPlayers)} points.`;
+}
+
+quickPlayersGroup.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLElement>('.rk-n');
+  if (!btn) return;
+  sfx.unlock();
+  sfx.buttonTap();
+  const n = Number(btn.dataset.players);
+  if (!isRankedPlayers(n) || n === quickPlayers) return;
+  quickPlayers = n;
+  saveRankedPrefs();
+  renderRankedPage();
 });
-renderQuickPoints();
 /** The room code we parked in the matchmaker queue, if we are still waiting. */
 let queuedCode: string | null = null;
 
@@ -4570,7 +5280,8 @@ quickCancelBtn.addEventListener('click', () => void cancelQuickMatch());
 
 onSegmentPick(quickSizeGroup, (el) => {
   quickBoardSize = el.dataset.size as BoardSizeKey | 'auto';
-  renderQuickPreview();
+  saveRankedPrefs();
+  renderRankedPage();
 });
 
 // ---------- Bot matches ----------
@@ -4590,10 +5301,8 @@ async function renderPresence() {
   try {
     const p = await NetClient.presence();
     live = String(p.queued + p.inRooms);
-    quickPlayersGroup.querySelectorAll<HTMLElement>('.seg-count').forEach((el) => {
-      const n = p.searching?.[el.dataset.count ?? ''] ?? 0;
-      el.textContent = n > 0 ? `${n} searching` : '';
-    });
+    rankedSearching = p.searching ?? {};
+    if (!screenRanked.classList.contains('hidden')) renderRkLobby();
   } catch {
     // Relay unreachable: say so rather than inventing a number.
     live = '—';
@@ -4602,7 +5311,7 @@ async function renderPresence() {
   // someone shown a busy lobby who then waits without a match learns the
   // number was invented and stops believing anything else on the screen.
   presenceStripEl.innerHTML =
-    `<span class="dot-live"></span><span><span class="pv">${live}</span> players online</span>`;
+    `<span class="dot-live"></span><span><span class="pv">${live}</span> online</span>`;
   $('online-presence-n').textContent = live;
 }
 
@@ -4667,8 +5376,10 @@ async function startBotMatch(bot: Bot, opts: { size?: BoardSizeKey; mode?: GameM
 // ---------- Public room browser ----------
 async function refreshRooms() {
   roomsListEl.innerHTML = '<div class="rooms-empty">Loading…</div>';
+  roomsLiveEl.textContent = '—';
   try {
     const rooms = await NetClient.listRooms();
+    roomsLiveEl.textContent = String(rooms.length);
     if (rooms.length === 0) {
       roomsListEl.innerHTML =
         '<div class="rooms-empty">No open rooms right now. Start a quick match, or create a room and list it publicly.</div>';
@@ -4681,10 +5392,22 @@ async function refreshRooms() {
       const size = room.custom ?? BOARD_SIZES[room.boardSize];
       // rows×cols, matching how the board options are labelled everywhere else.
       const sizeLabel = size ? `${size.rows}×${size.cols}` : '';
+      // The listing carries the host's name only, so the face is the same
+      // name-derived crew member the board would give them.
+      const face = avatarSvg(defaultAvatarFor(`name:${room.host}`), 68);
+      // Clamped: one bad listing must not draw a meter wider than the row.
+      const seatCount = Math.max(0, Math.min(ROOM_MAX_PLAYERS, room.maxPlayers | 0));
+      const seats = Array.from({ length: seatCount }, (_, i) => `<b${i < room.players ? ' class="f"' : ''}></b>`).join('');
       row.innerHTML =
+        `<span class="room-av">${face}</span>` +
+        `<span class="room-tx">` +
         `<span class="rh">${escapeHtml(room.host)}</span>` +
-        `<span class="rm">${escapeHtml(GAME_MODES[room.mode]?.name ?? room.mode)} · ${sizeLabel}</span>` +
-        `<span class="rp">${room.players}/${room.maxPlayers}</span>`;
+        // Only the parts that exist: no dangling separator when a listing
+        // carries no board size.
+        `<span class="rm">${[escapeHtml(GAME_MODES[room.mode]?.name ?? room.mode), sizeLabel, `${room.players}/${room.maxPlayers}`].filter(Boolean).join(' · ')}</span>` +
+        `</span>` +
+        `<span class="room-seats" aria-label="${room.players} of ${room.maxPlayers} players">${seats}</span>` +
+        `<span class="room-join">Join</span>`;
       row.addEventListener('click', () => void joinRoomByCode(room.code));
       roomsListEl.appendChild(row);
     }
@@ -4692,6 +5415,7 @@ async function refreshRooms() {
     // Says which of the two it is. "No rooms" and "can't ask about rooms" look
     // identical to a player otherwise, and only one of them is worth waiting out.
     const msg = err instanceof Error ? err.message : 'Could not load the room list.';
+    roomsLiveEl.textContent = '—';
     roomsListEl.innerHTML = `<div class="rooms-empty">${escapeHtml(msg)} Quick match and private rooms still work.</div>`;
   }
 }
@@ -4778,6 +5502,8 @@ function wireNetHandlers(client: NetClient) {
   client.onPlayers = (players, hostId, isPublic) => {
     if (isPublic !== undefined) syncVisibilityControl(isPublic);
     renderLobby(players, hostId);
+    // Nearby phones see how full the game is before they tap it.
+    lanHost?.setBeacon({ players: players.filter((p) => p.connected).length });
     // The same roster message tells a live board who just dropped or returned.
     if (onlineMode && engine) {
       renderPills();
@@ -4795,8 +5521,10 @@ function wireNetHandlers(client: NetClient) {
     }
     showOnlineError(message);
   };
-  client.onGameStarted = (rows, cols, players, style, mode, seed, powers) =>
+  client.onGameStarted = (rows, cols, players, style, mode, seed, powers) => {
+    lanHost?.setBeacon({ started: true, mode });
     startOnlineGame(rows, cols, players, style, mode, seed, powers);
+  };
   client.onMove = (row, col) => queueRemoteMove(row, col);
   client.onPower = (_player, power, row, col) => queueRemotePower(power, row, col);
   client.onResume = (rows, cols, style, mode, snapshot) => {
@@ -4823,6 +5551,8 @@ function wireNetHandlers(client: NetClient) {
     // Reaching here means the whole retry ladder was exhausted, not that a
     // single socket blipped.
     const wasInMatch = onlineMode && !!engine;
+    const wasLocal = lanMode;
+    const hostEnded = client.closedByHost;
     net = null;
     hideLobbyStatus();
     if (intentionalDisconnect) {
@@ -4832,6 +5562,19 @@ function wireNetHandlers(client: NetClient) {
     onlineMode = false;
     myPlayerId = -1;
     if (wasInMatch) leaveGameScreen();
+    if (wasLocal) {
+      stopLanHost();
+      lanMode = false;
+      openLocalPage();
+      showLocalError(
+        hostEnded
+          ? 'The host ended the game.'
+          : wasInMatch
+          ? 'Lost the host. The game ended because their phone left the network or closed the app.'
+          : 'Lost the host. Check you are still on the same Wi-Fi or hotspot.'
+      );
+      return;
+    }
     showOnlineError(
       wasInMatch
         ? 'Could not get back into the match. Your seat is still held — rejoin with the same room code from this tab and you will be put back on the board.'
@@ -4890,9 +5633,22 @@ function hideLobbyStatus() {
 
 function enterLobby() {
   showScreen(screenLobby);
-  roomCodeBtn.textContent = net?.roomCode ?? '-----';
+  screenLobby.classList.toggle('is-local', lanMode);
+  lobbyCodeLabelEl.textContent = lanMode ? (lanHost ? 'Hosting on' : 'Joined') : 'Room code';
+  const title = lanMode ? 'Wi-Fi room' : 'Room';
+  lobbyTitleEl.textContent = title;
+  lobbyTitleEl.dataset.text = title;
+  lobbyKickerEl.innerHTML = `<i></i>${lanMode ? 'Offline' : rankedMatch ? 'Ranked' : 'Online'}`;
+  roomCodeBtn.textContent = lanMode ? lanAddress || 'this phone' : net?.roomCode ?? '-----';
+  roomCodeBtn.title = lanMode ? '' : 'Tap to share the invite link';
+  lobbyHintEl.textContent = lanMode
+    ? lanHost
+      ? 'friends on this Wi-Fi or hotspot tap your game in Local play'
+      : 'waiting in the host\'s room'
+    : 'tap to share the invite link';
   hideLobbyStatus();
-  void renderLobbyInvites();
+  if (lanMode) lobbyInviteField.classList.add('hidden');
+  else void renderLobbyInvites();
 }
 
 /**
@@ -5011,7 +5767,7 @@ inviteInboxEl.addEventListener('click', async (e) => {
 });
 
 roomCodeBtn.addEventListener('click', async () => {
-  if (!net) return;
+  if (!net || lanMode) return;
   const code = net.roomCode;
   // The system share sheet first: sending a room to a group chat should be
   // one tap, not copy-switch-app-paste.
@@ -5041,8 +5797,10 @@ $('lobby-back-btn').addEventListener('click', () => {
   if (queuedCode) void NetClient.cancelQuickMatch(queuedCode);
   queuedCode = null;
   quickMatchPending = false;
+  const home = netHome();
   disconnectNet();
-  showScreen(screenOnline);
+  if (home === screenLocal) openLocalPage();
+  else showScreen(home);
 });
 
 function renderLobby(players: NetPlayer[], hostId: number) {
@@ -5066,7 +5824,7 @@ function renderLobby(players: NetPlayer[], hostId: number) {
   lobbyHostControls.classList.toggle('hidden', !isHost);
   // Only the host can change visibility (the relay enforces it), so showing
   // the control to everyone else is just a button that does nothing.
-  lobbyVisibilityField.classList.toggle('hidden', !isHost);
+  lobbyVisibilityField.classList.toggle('hidden', !isHost || lanMode);
   lobbyStartBtn.classList.toggle('hidden', !isHost);
   lobbyWaitMsg.classList.toggle('hidden', isHost);
 
@@ -5361,22 +6119,20 @@ function renderHome() {
   homeNameEl.textContent = profile?.name || callsign || 'Player';
   homeAvatarEl.innerHTML = avatarSvg(myAvatarKey(), 40);
 
-  const today = dayNumber();
+  const today = challengeDay();
   const rec = dailyState.day(today);
   const streak = dailyState.liveStreak(today);
   const streakNote = streak > 1 ? ` · ${streak}-day streak` : '';
-  if (rec?.done) {
-    const top = Math.max(0, ...rec.tries);
-    dailySubEl.textContent = `${top >= rec.best ? 'Solved' : `Best ×${top} of ×${rec.best}`}${streakNote}`;
-  } else if (rec && rec.tries.length) {
-    const left = 3 - rec.tries.length;
-    dailySubEl.textContent = `${left} ${left === 1 ? 'try' : 'tries'} left today`;
+  const played = !!rec?.tries.length;
+  const mission = MISSIONS[missionFor(today).kind].name;
+  if (played && rec) {
+    dailySubEl.textContent = `${starText(rec.stars)} ${mission}${rec.rank ? ` · #${rec.rank}` : ''}`;
   } else {
-    dailySubEl.textContent = `Find today's biggest chain${streakNote}`;
+    dailySubEl.textContent = `${mission}${streakNote}`;
   }
   dailyStreakEl.textContent = `#${today}`;
-  dailyBtn.classList.toggle('is-done', !!rec?.done);
-  $('tab-dot-daily').classList.toggle('hidden', !!rec?.done);
+  dailyBtn.classList.toggle('is-done', played);
+  $('tab-dot-daily').classList.toggle('hidden', played);
   cpuSubEl.textContent = `${CPU_LEVELS[cpuLevel].name} difficulty`;
 }
 
@@ -5413,8 +6169,19 @@ const CPU_LEVELS: CpuLevel[] = [
 const CPU_KEY = 'fissile.cpu.v1';
 let cpuLevel = 1;
 let cpuSize: BoardSizeKey = 'medium';
+/** The modes Nova knows how to play against you. Team Battle needs four
+ *  seats and Tournament a series card, so they stay with pass and play. */
+const CPU_MODES: GameModeKey[] = ['classic', 'blitz', 'chaos', 'power'];
+const CPU_MODE_NOTES: Record<string, string> = {
+  classic: 'Pure chains',
+  blitz: '5 s a turn',
+  chaos: 'Powers on',
+  power: 'Engineered board',
+};
+let cpuMode: GameModeKey = 'classic';
 try {
-  const raw = JSON.parse(localStorage.getItem(CPU_KEY) || '{}') as { level?: unknown; size?: unknown };
+  const raw = JSON.parse(localStorage.getItem(CPU_KEY) || '{}') as { level?: unknown; size?: unknown; mode?: unknown };
+  if (typeof raw.mode === 'string' && (CPU_MODES as string[]).includes(raw.mode)) cpuMode = raw.mode as GameModeKey;
   const lv = Number(raw.level);
   if (Number.isInteger(lv) && lv >= 0 && lv < CPU_LEVELS.length) cpuLevel = lv;
   if (raw.size === 'small' || raw.size === 'medium' || raw.size === 'large') cpuSize = raw.size;
@@ -5424,7 +6191,7 @@ try {
 
 function saveCpuPrefs() {
   try {
-    localStorage.setItem(CPU_KEY, JSON.stringify({ level: cpuLevel, size: cpuSize }));
+    localStorage.setItem(CPU_KEY, JSON.stringify({ level: cpuLevel, size: cpuSize, mode: cpuMode }));
   } catch {
     /* storage unavailable */
   }
@@ -5436,24 +6203,64 @@ function renderCpuSheet() {
     const btn = document.createElement('button');
     btn.className = `cpu-level${i === cpuLevel ? ' active' : ''}`;
     btn.dataset.level = String(i);
+    btn.setAttribute('aria-pressed', String(i === cpuLevel));
     btn.innerHTML =
-      `<span class="cpu-pips">${'<i></i>'.repeat(i + 1)}</span>` +
+      `<span class="cpu-pips">${'<i></i>'.repeat(i + 1)}${'<i class="off"></i>'.repeat(CPU_LEVELS.length - 1 - i)}</span>` +
       `<span class="cpu-name">${lv.name}</span><span class="cpu-bot">${lv.mood}</span>`;
     cpuLevelGroup.appendChild(btn);
   });
   cpuBlurbEl.textContent = CPU_LEVELS[cpuLevel].blurb;
+  cpuModeGroup.innerHTML = '';
+  for (const key of CPU_MODES) {
+    const mode = GAME_MODES[key];
+    const btn = document.createElement('button');
+    btn.className = `cpu-mode${key === cpuMode ? ' active' : ''}`;
+    btn.dataset.mode = key;
+    btn.setAttribute('aria-pressed', String(key === cpuMode));
+    btn.innerHTML =
+      modeTileHtml(key, CPU_MODE_NOTES[key], mode.powers ? '<span class="cpu-mode-tag">Powers</span>' : '');
+    cpuModeGroup.appendChild(btn);
+  }
+  cpuModeBlurbEl.textContent = GAME_MODES[cpuMode].blurb;
+  $('cpu-go-sub').textContent = `${CPU_LEVELS[cpuLevel].name} · ${GAME_MODES[cpuMode].name}`;
+  $('cpu-played').textContent = String(novaGames);
   markSegment(cpuSizeGroup, 'size', cpuSize);
   relabelSizes(cpuSizeGroup, useLandscape());
 }
+
+const cpuModeGroup = $('cpu-mode-group');
+const cpuModeBlurbEl = $('cpu-mode-blurb');
+const cpuNovaStage = screenCpu.querySelector<HTMLElement>('.cpu-nova')!;
+
+/** Nova answers every pick on the page, out loud where she has the clip. */
+function cpuNovaSays(category: 'pick_level' | 'pick_mode', index: number) {
+  nova.attach(cpuNovaStage);
+  void nova.say(category, { index, priority: 3, persist: true });
+}
+
+cpuModeGroup.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLElement>('.cpu-mode');
+  if (!btn) return;
+  sfx.buttonTap();
+  const key = btn.dataset.mode as GameModeKey;
+  if (key === cpuMode) return;
+  cpuMode = key;
+  saveCpuPrefs();
+  renderCpuSheet();
+  cpuNovaSays('pick_mode', CPU_MODES.indexOf(key));
+});
 
 cpuLevelGroup.addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLElement>('.cpu-level');
   if (!btn) return;
   sfx.buttonTap();
-  cpuLevel = Number(btn.dataset.level) || 0;
+  const level = Number(btn.dataset.level) || 0;
+  if (level === cpuLevel) return;
+  cpuLevel = level;
   saveCpuPrefs();
   renderCpuSheet();
   renderHome();
+  cpuNovaSays('pick_level', level);
 });
 
 onSegmentPick(cpuSizeGroup, (el) => {
@@ -5465,16 +6272,18 @@ $('cpu-btn').addEventListener('click', () => {
   sfx.unlock();
   sfx.buttonTap();
   renderCpuSheet();
-  showOverlay(screenCpu);
+  showScreen(screenCpu);
+  nova.attach(cpuNovaStage);
 });
 
 $('cpu-close-btn').addEventListener('click', () => {
   sfx.buttonTap();
-  hideOverlay(screenCpu);
+  nova.stop();
+  showScreen(screenMenu);
 });
 
 $('cpu-start-btn').addEventListener('click', () => {
-  hideOverlay(screenCpu);
+  nova.stop();
   startCpuMatch();
 });
 
@@ -5488,7 +6297,7 @@ function startCpuMatch() {
     deep: lv.deep,
     thinkMs: lv.deep ? [500, 900] : [380 + lv.skill * 240, 760 + lv.skill * 480],
   };
-  void startBotMatch(bot, { size: cpuSize, mode: DEFAULT_MODE });
+  void startBotMatch(bot, { size: cpuSize, mode: cpuMode });
 }
 
 // ---------- Nova: welcome and lesson ----------
@@ -5761,10 +6570,55 @@ $('lesson-skip').addEventListener('click', () => {
   endLessonToMenu();
 });
 
-// ---------- Daily Blast ----------
+// ---------- Daily Challenge ----------
 let dailyMode = false;
-let dailyPuzzle: DailyPuzzle | null = null;
+interface DailyRun {
+  ch: DailyChallenge;
+  moves: [number, number][];
+  bestCapture: number;
+  started: boolean;
+  status: RunStatus;
+}
+let dailyRun: DailyRun | null = null;
 let dailyCountdownTimer = 0;
+/** Last finished run, for the result card and the share. */
+let dailyLast: { day: number; score: number; stars: number; cleared: boolean; metric: number } | null = null;
+
+/** Bump when the generator changes, so cached days are rebuilt. */
+const CHALLENGE_VERSION = 1;
+const challengeCache = new Map<number, DailyChallenge>();
+
+/** Day `day`'s challenge. Building one plays the machine through it, so the
+ *  result is kept in memory and on the device. */
+function challengeFor(day: number): DailyChallenge {
+  const hit = challengeCache.get(day);
+  if (hit) return hit;
+  const key = `fissile.dch.${CHALLENGE_VERSION}.${day}`;
+  let ch: DailyChallenge | null = null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as DailyChallenge;
+      if (parsed && parsed.day === day && parsed.snapshot?.grid) ch = parsed;
+    }
+  } catch {
+    /* rebuild below */
+  }
+  if (!ch) {
+    ch = buildChallenge(day);
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('fissile.dch.') && k !== key) localStorage.removeItem(k);
+      }
+      localStorage.setItem(key, JSON.stringify(ch));
+    } catch {
+      /* storage full or off: memory is enough */
+    }
+  }
+  challengeCache.set(day, ch);
+  return ch;
+}
 
 function dailyPlayers(): PlayerConfig[] {
   return [0, 1].map((i) => ({
@@ -5776,106 +6630,242 @@ function dailyPlayers(): PlayerConfig[] {
   }));
 }
 
+const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** Small line glyph per mission, drawn in currentColor. */
+function missionGlyph(g: MissionInfo['glyph'], size = 22): string {
+  const p: Record<MissionInfo['glyph'], string> = {
+    blast:
+      '<circle cx="12" cy="12" r="3.2" fill="currentColor"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4M5.3 5.3l2.8 2.8M15.9 15.9l2.8 2.8M18.7 5.3l-2.8 2.8M8.1 15.9l-2.8 2.8"/>',
+    grab: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.2"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.2" fill="currentColor"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.2" fill="currentColor"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.2" fill="currentColor"/>',
+    core: '<path d="M12 2.8 21.2 12 12 21.2 2.8 12Z"/><circle cx="12" cy="12" r="3.4" fill="currentColor"/>',
+    zone: '<path d="M3.5 8V3.5H8M16 3.5h4.5V8M20.5 16v4.5H16M8 20.5H3.5V16"/><path d="M9 9l6 6M15 9l-6 6"/>',
+    shield: '<path d="M12 2.8 20 6v5.6c0 4.6-3.3 8.3-8 9.6-4.7-1.3-8-5-8-9.6V6Z"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/>',
+    skull:
+      '<path d="M12 3c-4.7 0-8 3.2-8 7.6 0 2.6 1.3 4.4 3 5.4V20h10v-4c1.7-1 3-2.8 3-5.4C20 6.2 16.7 3 12 3Z"/><circle cx="9" cy="11" r="1.8" fill="currentColor"/><circle cx="15" cy="11" r="1.8" fill="currentColor"/><path d="M10.5 20v-2.5M13.5 20v-2.5"/>',
+  };
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p[g]}</svg>`;
+}
+
+function starIcons(stars: number, cls = ''): string {
+  const star =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17.2l-5.9 3.2 1.3-6.5L2.5 9.4l6.6-.8Z"/></svg>';
+  return Array.from({ length: 3 }, (_, i) => `<i class="dstar ${cls} ${i < stars ? 'lit' : ''}" style="--i:${i}">${star}</i>`).join('');
+}
+
+function diffPips(d: number): string {
+  return Array.from({ length: 5 }, (_, i) => `<i class="${i < d ? 'on' : ''}"></i>`).join('');
+}
+
+function fmtScore(n: number): string {
+  return n.toLocaleString('en-US');
+}
+
+function topPctLabel(pct: number): string {
+  return `top ${Math.max(1, Math.round(100 - pct * 100))}%`;
+}
+
+function countdownText(ms: number): string {
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  const s = Math.floor((ms % 60_000) / 1000);
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 function renderPuzzleHud() {
-  if (!dailyPuzzle) return;
-  const rec = dailyState.day(dailyPuzzle.day);
-  const used = rec?.tries.length ?? 0;
-  const tries = Array.from({ length: DAILY_TRIES }, (_, i) => {
-    const chain = rec?.tries[i];
-    const cls = chain === undefined ? (i === used ? 'now' : '') : chain >= dailyPuzzle!.best ? 'win' : 'used';
-    return `<i class="${cls}">${chain === undefined ? '' : chain}</i>`;
-  }).join('');
+  if (!dailyRun) return;
+  const { ch, status } = dailyRun;
+  const info = missionBrief(ch);
+  const used = Math.max(1, dailyState.day(ch.day)?.used ?? 1);
+  const pips = Array.from({ length: ch.moves }, (_, i) => `<i class="${i < status.movesUsed ? 'used' : ''}"></i>`).join('');
   puzzleHudEl.innerHTML =
-    `<div class="ph-title">Daily Blast <span>#${dailyPuzzle.day}</span></div>` +
-    `<div class="ph-goal">Find the move with the <b>biggest chain</b> · best is ×${dailyPuzzle.best}</div>` +
-    `<div class="ph-tries">${tries}</div>`;
+    `<div class="ph-row"><span class="ph-glyph">${missionGlyph(MISSIONS[ch.kind].glyph, 16)}</span>` +
+    `<span class="ph-title">${info.title}</span><span class="ph-try">Try ${Math.min(used, CHALLENGE_TRIES)}/${CHALLENGE_TRIES}</span></div>` +
+    `<div class="ph-goal">${info.objective}</div>` +
+    `<div class="ph-row ph-live"><span class="ph-k">Moves</span><span class="ph-moves">${pips}</span>` +
+    `<span class="ph-progress${status.cleared ? ' ok' : ''}">${status.progress}</span></div>`;
   puzzleHudEl.classList.remove('hidden');
 }
 
-async function startDailyPuzzle() {
+async function startDailyChallenge() {
   sfx.unlock();
   if (net) disconnectNet();
   onlineMode = false;
   activeBot = null;
   resetSeries();
-  const day = dayNumber();
-  dailyPuzzle = buildDailyPuzzle(day, dailyPlayers());
-  const e = new GameEngine({ rows: dailyPuzzle.rows, cols: dailyPuzzle.cols, players: dailyPuzzle.players });
-  e.loadSnapshot(structuredClone(dailyPuzzle.snapshot));
-  showScreen(screenGame);
-  if (!(await mountGame(e, orbStyle, { fromSnapshot: true, daily: true }))) return;
-  renderer!.setCellTapHandler(onCellTapDaily);
-  renderer!.setHoverTest((r, c) => !animating && !!engine && engine.canPlay(r, c));
-  matchBannerEl.classList.add('hidden');
-  renderPuzzleHud();
-  showBoardToast('Tap a cell to set it off');
-}
-
-async function onCellTapDaily(row: number, col: number) {
-  if (!engine || !renderer || animating || !dailyPuzzle) return;
-  if (!engine.canPlay(row, col)) return;
-  const puzzle = dailyPuzzle;
-  animating = true;
-  sfx.unlock();
-  const generation = soundGeneration;
-  const result = await applyAndAnimateMove(row, col);
-  if (!result || generation !== soundGeneration || !dailyMode) return;
-
-  const rec = dailyState.recordTry(puzzle.day, puzzle.best, result.chain);
-  renderPuzzleHud();
-  const perfect = result.chain >= puzzle.best;
-  if (perfect) {
-    showBoardToast(`×${result.chain} — perfect!`, PLAYER_THEMES[0].css);
-    sfx.win();
-    haptics.win();
-    renderer.celebrate(0, { row, col });
-  } else {
-    const left = DAILY_TRIES - rec.tries.length;
-    showBoardToast(
-      result.chain === 0
-        ? `No reaction · ${left} ${left === 1 ? 'try' : 'tries'} left`
-        : `×${result.chain} · the best is ×${puzzle.best}${left ? ` · ${left} left` : ''}`
-    );
-  }
-
-  await wait(perfect ? 1500 : 1300);
-  if (generation !== soundGeneration || !dailyMode) return;
-  if (rec.done) {
-    showDailyResult(puzzle.day);
+  const day = challengeDay();
+  if (dailyState.triesLeft(day) <= 0) {
+    showDailyResult(day);
     return;
   }
-  // Back to the starting position for the next try.
-  engine.loadSnapshot(structuredClone(puzzle.snapshot));
+  const ch = challengeFor(day);
+  const e = engineFor(ch, dailyPlayers());
+  dailyRun = { ch, moves: [], bestCapture: 0, started: false, status: judge(ch, e, 0, 0) };
+  showScreen(screenGame);
+  if (!(await mountGame(e, orbStyle, { fromSnapshot: true, daily: true }))) return;
+  armDailyBoard(ch);
+  showBoardToast(missionBrief(ch).title, '#ffb020');
+}
+
+function armDailyBoard(ch: DailyChallenge) {
+  if (!renderer) return;
+  renderer.setCellTapHandler(onCellTapDaily);
+  renderer.setHoverTest((r, c) => !animating && !!engine && engine.currentPlayer().id === YOU && engine.canPlay(r, c));
+  renderer.setMarks('goal', ch.targets.length ? ch.targets : null, 0xffb020);
+  renderer.setTurnColor(PLAYER_THEMES[0].base, true);
+  matchBannerEl.classList.add('hidden');
+  renderPuzzleHud();
+}
+
+/** Back to the published position for another try, without leaving the board. */
+function resetDailyBoard() {
+  if (!engine || !renderer || !dailyRun) return;
+  const ch = dailyRun.ch;
+  engine.loadSnapshot(engineFor(ch, dailyPlayers()).getSnapshot());
+  dailyRun = { ch, moves: [], bestCapture: 0, started: false, status: judge(ch, engine, 0, 0) };
   renderer.syncToEngine();
-  renderer.setTurnColor(PLAYER_THEMES[0].base);
+  armDailyBoard(ch);
   animating = false;
 }
 
+async function onCellTapDaily(row: number, col: number) {
+  if (!engine || !renderer || animating || !dailyRun || dailyRun.status.over) return;
+  if (engine.currentPlayer().id !== YOU || !engine.canPlay(row, col)) return;
+  const run = dailyRun;
+  animating = true;
+  sfx.unlock();
+  if (!run.started) {
+    run.started = true;
+    dailyState.startTry(run.ch.day);
+  }
+  const generation = soundGeneration;
+  const result = await applyAndAnimateMove(row, col);
+  if (!result || generation !== soundGeneration || !dailyMode || dailyRun !== run || !engine || !renderer) return;
+  run.moves.push([row, col]);
+  run.bestCapture = Math.max(run.bestCapture, result.captured);
+
+  if (run.ch.kind !== 'demolition' && !engine.gameOver) {
+    run.status = { ...judge(run.ch, engine, run.moves.length, run.bestCapture), over: false };
+    renderPuzzleHud();
+    renderer.setTurnColor(PLAYER_THEMES[1].base);
+    await wait(420);
+    if (generation !== soundGeneration || dailyRun !== run || !engine) return;
+    const reply = rivalMove(engine);
+    if (reply) {
+      await applyAndAnimateMove(reply.row, reply.col);
+      if (generation !== soundGeneration || dailyRun !== run || !engine || !renderer) return;
+    }
+  }
+
+  run.status = judge(run.ch, engine, run.moves.length, run.bestCapture);
+  renderPuzzleHud();
+  if (!run.status.over) {
+    renderer.setTurnColor(PLAYER_THEMES[0].base);
+    animating = false;
+    return;
+  }
+  await finishDailyRun(run, generation);
+}
+
+async function finishDailyRun(run: DailyRun, generation: number) {
+  // Score it exactly the way the relay will, from the moves alone.
+  const check = replayChallenge(run.ch, run.moves.map(([row, col]) => ({ row, col })));
+  const final = check.valid ? check : run.status;
+  const day = run.ch.day;
+  dailyState.finishTry(day, { score: final.score, stars: final.stars, cleared: final.cleared, metric: final.metric, moves: run.moves });
+  dailyLast = { day, score: final.score, stars: final.stars, cleared: final.cleared, metric: final.metric };
+  if (final.stars > 0) {
+    showBoardToast(`${starText(final.stars)}  Mission complete`, PLAYER_THEMES[0].css);
+    sfx.win();
+    haptics.win();
+    renderer?.celebrate(0);
+  } else {
+    showBoardToast('Mission failed', '#ff3355');
+  }
+  void submitDailyRun(day, run.moves);
+  await wait(final.stars > 0 ? 1600 : 1200);
+  if (generation !== soundGeneration || dailyRun !== run) return;
+  showDailyResult(day);
+}
+
+type RankState = { kind: 'pending' } | { kind: 'offline'; note?: string } | { kind: 'ok'; rank: number; pct: number; players: number; improved: boolean };
+let dailyRankState: RankState = { kind: 'pending' };
+let dailyBoardData: { day: number; at: number; data: DailyBoardResponse } | null = null;
+
+async function submitDailyRun(day: number, moves: [number, number][]) {
+  dailyRankState = { kind: 'pending' };
+  paintDailyRank();
+  const res = await account.dailySubmit(day, moves);
+  if (!res || !res.ok || !res.me) {
+    dailyRankState = { kind: 'offline', note: res?.error };
+  } else {
+    dailyState.setStanding(day, { rank: res.me.rank, pct: res.me.pct, players: res.players });
+    dailyRankState = { kind: 'ok', rank: res.me.rank, pct: res.me.pct, players: res.players, improved: res.improved };
+  }
+  dailyBoardData = null;
+  paintDailyRank();
+  renderHome();
+  if (!screenDailyPage.classList.contains('hidden')) renderDailyPage();
+}
+
+function paintDailyRank() {
+  const el = document.getElementById('dr-rank');
+  if (!el) return;
+  const st = dailyRankState;
+  if (st.kind === 'pending') {
+    el.className = 'dr-rank pending';
+    el.innerHTML = '<span class="ro-k">Global</span><b>Scoring your run…</b>';
+  } else if (st.kind === 'offline') {
+    el.className = 'dr-rank off';
+    el.innerHTML = `<span class="ro-k">Global</span><b>${st.note ? escapeHtml(st.note) : 'Offline. Your score is saved on this phone.'}</b>`;
+  } else {
+    el.className = 'dr-rank ok';
+    el.innerHTML =
+      `<span class="ro-k">Global rank</span><b>#${fmtScore(st.rank)}<small> of ${fmtScore(st.players)}</small></b>` +
+      `<span class="dr-pct">${topPctLabel(st.pct)}</span>`;
+  }
+}
+
+/** The machine-par line under the score. */
+function parLine(ch: DailyChallenge, metric: number, stars: number): string {
+  switch (ch.kind) {
+    case 'demolition':
+      return `Captured ${metric} of a possible ${ch.goal}`;
+    case 'wipeout':
+      return stars > 0 ? `Wiped out in ${metric} · the machine needed ${ch.par}` : `The rival survived · the machine needed ${ch.par}`;
+    default:
+      return `Held ${metric} cells · machine par ${ch.par} · ★★★ at ${ch.par + ch.margin}`;
+  }
+}
+
 function showDailyResult(day: number) {
+  const ch = challengeFor(day);
   const rec = dailyState.day(day);
   const state = dailyState.get();
-  const best = rec?.best ?? 0;
-  const tries = rec?.tries ?? [];
-  const top = tries.length ? Math.max(...tries) : 0;
-  $('daily-eyebrow').textContent = `Daily Blast #${day}`;
-  $('daily-title').textContent = top >= best && best > 0 ? 'Perfect blast!' : top >= best - 1 ? 'So close!' : 'Nice try';
-  $('daily-score-value').textContent = `×${top}`;
-  $('daily-score-of').textContent = `best ×${best}`;
-  $('daily-tries').innerHTML = Array.from({ length: DAILY_TRIES }, (_, i) => `<span>${trySquare(tries[i], best)}</span>`).join('');
-  $('daily-verdict').textContent =
-    top >= best
-      ? `You found the deepest chain on the board${tries.length === 1 ? ' — first try' : ''}.`
-      : `The best move set off a ×${best} chain. A new board unlocks at midnight.`;
-  $('daily-streak-value').textContent = String(dailyState.liveStreak(dayNumber()));
-  $('daily-played-value').textContent = String(state.played);
-  $('daily-perfect-value').textContent = String(state.perfect);
-  const tick = () => {
-    const ms = msUntilNextDay();
-    const h = Math.floor(ms / 3_600_000);
-    const m = Math.floor((ms % 3_600_000) / 60_000);
-    const sec = Math.floor((ms % 60_000) / 1000);
-    $('daily-countdown').textContent = `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-  };
+  const last = dailyLast && dailyLast.day === day ? dailyLast : null;
+  const bestTry = rec?.tries.slice().sort((a, b) => b.score - a.score)[0];
+  const shown = last ?? (bestTry ? { score: bestTry.score, stars: bestTry.stars, cleared: bestTry.cleared, metric: bestTry.metric } : null);
+  const stars = shown?.stars ?? 0;
+  const left = dailyState.triesLeft(day);
+  $('daily-eyebrow').textContent = `Daily #${day} · ${MISSIONS[ch.kind].name}`;
+  $('daily-title').textContent = !shown ? 'Daily' : stars === 3 ? 'Flawless' : stars === 2 ? 'Mission complete' : stars === 1 ? 'Cleared' : 'Mission failed';
+  $('daily-stars').innerHTML = starIcons(stars, 'big');
+  $('daily-score-value').textContent = fmtScore(shown?.score ?? 0);
+  $('daily-score-of').textContent = rec && rec.best > (shown?.score ?? 0) ? `best today ${fmtScore(rec.best)}` : 'pts';
+  $('daily-verdict').textContent = shown ? parLine(ch, shown.metric, stars) : '';
+  if (!last) {
+    // Re-opened later: show the stored standing rather than "scoring".
+    dailyRankState = rec?.rank ? { kind: 'ok', rank: rec.rank, pct: rec.pct ?? 0, players: rec.players ?? rec.rank, improved: false } : { kind: 'offline' };
+  }
+  paintDailyRank();
+  $('daily-streak-value').textContent = String(dailyState.liveStreak(challengeDay()));
+  $('daily-played-value').textContent = String(state.stars);
+  $('daily-perfect-value').textContent = String(state.freezes);
+  const retry = $('daily-retry-btn');
+  retry.classList.toggle('hidden', left <= 0 || stars === 3);
+  retry.innerHTML = `<span>Retry</span><small>${left} ${left === 1 ? 'try' : 'tries'} left</small>`;
+  $('daily-share-btn').classList.toggle('hidden', !rec?.tries.length);
+  const tick = () => ($('daily-countdown').textContent = countdownText(msUntilNextChallenge()));
   tick();
   clearInterval(dailyCountdownTimer);
   dailyCountdownTimer = window.setInterval(tick, 1000);
@@ -5886,9 +6876,10 @@ function showDailyResult(day: number) {
 dailyBtn.addEventListener('click', () => {
   sfx.unlock();
   sfx.buttonTap();
-  const today = dayNumber();
-  if (dailyState.day(today)?.done) showDailyResult(today);
-  else void startDailyPuzzle();
+  const today = challengeDay();
+  const rec = dailyState.day(today);
+  if (dailyState.triesLeft(today) <= 0 || rec?.stars === 3) showDailyResult(today);
+  else void startDailyChallenge();
 });
 
 $('daily-close-btn').addEventListener('click', () => {
@@ -5903,13 +6894,27 @@ $('daily-close-btn').addEventListener('click', () => {
   }
 });
 
+$('daily-retry-btn').addEventListener('click', () => {
+  sfx.buttonTap();
+  clearInterval(dailyCountdownTimer);
+  hideOverlay(screenDaily);
+  if (dailyMode && dailyRun && dailyRun.ch.day === challengeDay()) resetDailyBoard();
+  else void startDailyChallenge();
+});
+
 $('daily-share-btn').addEventListener('click', async () => {
   sfx.buttonTap();
-  const day = dayNumber();
+  const day = challengeDay();
   const rec = dailyState.day(day);
-  if (!rec) return;
-  const text = shareText(day, rec.tries, rec.best, dailyState.liveStreak(day), PUBLIC_ORIGIN);
-  await openSharePreview(dailyShareData(), `FISSILE Daily Blast #${day}`, text);
+  if (!rec || !rec.tries.length) return;
+  const ch = challengeFor(day);
+  const text = challengeShareText(
+    ch,
+    { stars: rec.stars, score: rec.best },
+    { rank: rec.rank, pct: rec.pct, streak: dailyState.liveStreak(day) },
+    PUBLIC_ORIGIN
+  );
+  await openSharePreview(dailyShareData(), `FISSILE Daily #${day}`, text);
 });
 
 /** Swaps a button's label for a moment — "Copied!" and the like. */
@@ -5993,28 +6998,28 @@ function matchShareData(): ShareCardData | null {
   };
 }
 
-/** Today's Daily Blast as a story card. */
+/** Today's Daily run as a story card. */
 function dailyShareData(): ShareCardData | null {
-  const day = dayNumber();
+  const day = challengeDay();
   const rec = dailyState.day(day);
-  if (!rec) return null;
-  const puzzle = dailyPuzzle && dailyPuzzle.day === day ? dailyPuzzle : buildDailyPuzzle(day, dailyPlayers());
-  const found = rec.best >= puzzle.best;
+  if (!rec || !rec.tries.length) return null;
+  const ch = challengeFor(day);
+  const players = dailyPlayers();
   return {
-    tag: `DAILY BLAST #${day}`,
-    heroLabel: 'BEST CHAIN',
-    hero: `×${rec.best}`,
-    headline: found ? 'I found the perfect chain.' : `×${rec.best} of a possible ×${puzzle.best}.`,
-    sub: "Same puzzle for everyone today. Beat me.",
-    board: boardCells(puzzle.snapshot.grid, puzzle.players.map((p) => p.id)),
-    colors: puzzle.players.map((p) => colorOf(p.id).css),
+    tag: `DAILY #${day}`,
+    heroLabel: 'SCORE',
+    hero: fmtScore(rec.best),
+    headline: `${starText(rec.stars)} ${MISSIONS[ch.kind].name}`,
+    sub: 'Same mission for everyone today. Beat me.',
+    board: boardCells(ch.snapshot.grid, players.map((p) => p.id)),
+    colors: players.map((p) => colorOf(p.id).css),
     stats: [
-      { label: 'TRIES', value: `${rec.tries.length}/${DAILY_TRIES}` },
-      { label: 'POSSIBLE', value: `×${puzzle.best}` },
+      { label: 'STARS', value: `${rec.stars}/3` },
+      { label: 'GLOBAL', value: rec.rank ? `#${rec.rank}` : '—' },
       { label: 'STREAK', value: String(dailyState.liveStreak(day)) },
     ],
     ...sharePlayer(),
-    cta: 'Beat my chain',
+    cta: 'Beat my score',
     url: SHARE_HOST,
   };
 }
@@ -6101,10 +7106,8 @@ onBackButton(() => {
     [screenShare, 'share-close-btn'],
     [screenNovaWelcome, 'nova-later-btn'],
     [screenDaily, 'daily-close-btn'],
-    [screenCpu, 'cpu-close-btn'],
     [screenHowto, 'howto-close-btn'],
     [screenSettings, 'settings-close-btn'],
-    [screenSetup, 'setup-close-btn'],
   ];
   for (const [el, close] of sheets) {
     if (!el.classList.contains('hidden')) {
@@ -6133,6 +7136,18 @@ onBackButton(() => {
   }
   if (!screenRanked.classList.contains('hidden')) {
     $('ranked-back-btn').click();
+    return true;
+  }
+  if (!screenCpu.classList.contains('hidden')) {
+    $('cpu-close-btn').click();
+    return true;
+  }
+  if (!screenSetup.classList.contains('hidden')) {
+    $('setup-close-btn').click();
+    return true;
+  }
+  if (!screenLocal.classList.contains('hidden')) {
+    $('local-close-btn').click();
     return true;
   }
   // Any tab but Play goes back to Play; on Play, back leaves the app.
@@ -6187,7 +7202,7 @@ let gpuLabel: string | null = null;
  *  explains a slow board. */
 function gpuName(): string {
   if (gpuLabel !== null) return gpuLabel;
-  let raw = renderer?.gpuName() || attractRenderer?.gpuName() || '';
+  let raw = renderer?.gpuName() || '';
   if (!raw) {
     try {
       const canvas = document.createElement('canvas');
@@ -6417,6 +7432,9 @@ function onScreenEnter(el: HTMLElement, from: HTMLElement | null) {
     void ensureAccount();
   } else if (el === screenBoards) {
     friendMsgEl.textContent = '';
+    // Draw straight away from what we know, then again once the account lands.
+    rankEnterPending = true;
+    renderRankHero();
     void ensureAccount().then(() => renderBoards());
   } else if (el === screenProfile) {
     void renderProfile();
@@ -6445,38 +7463,64 @@ tabbarEl.addEventListener('click', (e) => {
 
 // ---------- Daily page ----------
 let dailyPageTimer = 0;
-let dailyPreview: { day: number; puzzle: DailyPuzzle; svg: string } | null = null;
+let dailyBoardTab: 'day' | 'week' = 'day';
+let dailyBoardOffline = false;
+let dailyPreview: { day: number; svg: string } | null = null;
 
-/** Today's board, drawn flat: the same cells, owner tints and orb clusters as
- *  the 3D board, with the near-critical ring on cells one orb short. */
-function puzzleSvg(p: DailyPuzzle): string {
+/** The day's board drawn flat: owner tints, orb clusters, the near-critical
+ *  ring, and the mission's cores or zone in amber. */
+function challengeSvg(ch: DailyChallenge): string {
   const cell = 30;
   const gap = 4;
   const pad = 8;
-  const w = p.cols * (cell + gap) - gap + pad * 2;
-  const h = p.rows * (cell + gap) - gap + pad * 2;
-  const parts: string[] = [
-    `<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg" role="img">`,
-    `<rect width="${w}" height="${h}" rx="4" fill="#090c11"/>`,
-  ];
-  for (let r = 0; r < p.rows; r++) {
-    for (let c = 0; c < p.cols; c++) {
+  const w = ch.cols * (cell + gap) - gap + pad * 2;
+  const h = ch.rows * (cell + gap) - gap + pad * 2;
+  const kinds = ch.snapshot.kinds;
+  const isTarget = (r: number, c: number) => ch.targets.some((t) => t.row === r && t.col === c);
+  const zone = ch.kind === 'cleanse';
+  const parts: string[] = [`<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg" role="img">`];
+  for (let r = 0; r < ch.rows; r++) {
+    for (let c = 0; c < ch.cols; c++) {
+      if (kinds?.[r]?.[c] === 'void') continue;
       const x = pad + c * (cell + gap);
       const y = pad + r * (cell + gap);
-      const data = p.snapshot.grid[r][c];
+      const data = ch.snapshot.grid[r][c];
       parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3" fill="#161b23"/>`);
-      if (data.owner === null || data.orbs <= 0) continue;
-      const css = PLAYER_THEMES[data.owner % PLAYER_THEMES.length].css;
-      parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3" fill="${css}" opacity="0.14"/>`);
-      const edges = (r === 0 || r === p.rows - 1 ? 1 : 0) + (c === 0 || c === p.cols - 1 ? 1 : 0);
-      const mass = 4 - edges;
-      const cx = x + cell / 2;
-      const cy = y + cell / 2;
-      if (data.orbs >= mass - 1) {
-        parts.push(`<circle cx="${cx}" cy="${cy}" r="${cell * 0.42}" fill="none" stroke="${css}" stroke-opacity="0.55" stroke-width="1"/>`);
+      if (zone && isTarget(r, c)) {
+        parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3" fill="#ffb020" opacity="0.12"/>`);
       }
-      for (const [ox, oy] of layoutFor(data.orbs)) {
-        parts.push(`<circle cx="${cx + ox * cell * 0.36}" cy="${cy + oy * cell * 0.36}" r="${cell * 0.16}" fill="${css}"/>`);
+      if (data.owner !== null && data.orbs > 0) {
+        const css = PLAYER_THEMES[data.owner % PLAYER_THEMES.length].css;
+        parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3" fill="${css}" opacity="0.14"/>`);
+        const mass = (() => {
+          let n = 0;
+          for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const rr = r + dr;
+            const cc = c + dc;
+            if (rr >= 0 && cc >= 0 && rr < ch.rows && cc < ch.cols && kinds?.[rr]?.[cc] !== 'void') n++;
+          }
+          return n;
+        })();
+        const cx = x + cell / 2;
+        const cy = y + cell / 2;
+        if (data.orbs >= mass - 1) {
+          parts.push(`<circle cx="${cx}" cy="${cy}" r="${cell * 0.42}" fill="none" stroke="${css}" stroke-opacity="0.55" stroke-width="1"/>`);
+        }
+        for (const [ox, oy] of layoutFor(data.orbs)) {
+          parts.push(`<circle cx="${cx + ox * cell * 0.36}" cy="${cy + oy * cell * 0.36}" r="${cell * 0.16}" fill="${css}"/>`);
+        }
+      }
+      if (isTarget(r, c)) {
+        if (zone) {
+          parts.push(`<rect x="${x + 0.75}" y="${y + 0.75}" width="${cell - 1.5}" height="${cell - 1.5}" rx="3" fill="none" stroke="#ffb020" stroke-width="1.5" stroke-dasharray="4 3"/>`);
+        } else {
+          const cx = x + cell / 2;
+          const cy = y + cell / 2;
+          const s = cell * 0.52;
+          parts.push(
+            `<path d="M${cx} ${cy - s} L${cx + s} ${cy} L${cx} ${cy + s} L${cx - s} ${cy} Z" fill="none" stroke="#ffb020" stroke-width="2"/>`
+          );
+        }
       }
     }
   }
@@ -6484,84 +7528,206 @@ function puzzleSvg(p: DailyPuzzle): string {
   return parts.join('');
 }
 
-function todaysPuzzle(): DailyPuzzle {
-  const day = dayNumber();
-  if (!dailyPreview || dailyPreview.day !== day) {
-    const puzzle = buildDailyPuzzle(day, dailyPlayers());
-    dailyPreview = { day, puzzle, svg: puzzleSvg(puzzle) };
+function boardRowHtml(row: DailyRow, rank: number, unit: 'day' | 'week', mine: boolean): string {
+  const right =
+    unit === 'day'
+      ? `<span class="db-stars">${starIcons(row.stars, 'sm')}</span><b class="db-score">${fmtScore(row.score)}</b>`
+      : `<span class="db-days">${row.days ?? 1}d</span><b class="db-score">${fmtScore(row.score)}</b>`;
+  return (
+    `<li class="db-row${mine ? ' mine' : ''}${rank <= 3 ? ' podium p' + rank : ''}">` +
+    `<span class="db-rank">${rank}</span>` +
+    `<span class="db-av">${avatarSvg(row.avatar, 28)}</span>` +
+    `<span class="db-name">${escapeHtml(row.name)}</span>${right}</li>`
+  );
+}
+
+function renderDailyBoard() {
+  const list = $('dp-board');
+  const meta = $('dp-board-meta');
+  const meRow = $('dp-me-row');
+  const data = dailyBoardData?.data;
+  document.querySelectorAll<HTMLElement>('#dp-seg [data-board]').forEach((b) => b.classList.toggle('on', b.dataset.board === dailyBoardTab));
+  if (!data) {
+    meta.textContent = dailyBoardOffline ? 'Offline. The board comes back with the connection.' : 'Loading the world…';
+    list.innerHTML = '';
+    meRow.classList.add('hidden');
+    return;
   }
-  return dailyPreview.puzzle;
+  const myId = account.credentials?.id;
+  const rows = dailyBoardTab === 'day' ? data.top : data.weekTop;
+  const players = dailyBoardTab === 'day' ? data.players : data.weekPlayers;
+  const me = dailyBoardTab === 'day' ? data.me : data.weekMe;
+  meta.textContent = players ? `${fmtScore(players)} ${players === 1 ? 'player' : 'players'} ${dailyBoardTab === 'day' ? 'today' : 'this week'}` : 'No scores yet. Be the first.';
+  list.innerHTML = rows.slice(0, 10).map((r, i) => boardRowHtml(r, i + 1, dailyBoardTab, r.id === myId)).join('');
+  const shownMine = rows.slice(0, 10).some((r) => r.id === myId);
+  if (me && !shownMine && myId) {
+    const name = account.profile?.name ?? 'You';
+    const row: DailyRow = { id: myId, name, avatar: myAvatarKey(), score: me.score, stars: me.stars, at: 0, days: me.days };
+    meRow.innerHTML = `<ol class="dp-board">${boardRowHtml(row, me.rank, dailyBoardTab, true)}</ol>`;
+    meRow.classList.remove('hidden');
+  } else {
+    meRow.classList.add('hidden');
+  }
+}
+
+async function loadDailyBoard(force = false) {
+  const day = challengeDay();
+  if (!force && dailyBoardData && dailyBoardData.day === day && Date.now() - dailyBoardData.at < 60_000) {
+    renderDailyBoard();
+    renderLeague();
+    return;
+  }
+  renderDailyBoard();
+  const data = await account.dailyBoard(day);
+  dailyBoardOffline = !data;
+  dailyBoardData = data ? { day, at: Date.now(), data } : null;
+  if (data && data.me) dailyState.setStanding(day, { rank: data.me.rank, pct: data.me.pct, players: data.players });
+  if (!screenDailyPage.classList.contains('hidden')) {
+    if (!data) $('dp-board-meta').textContent = 'Offline. The board comes back with the connection.';
+    else renderDailyBoard();
+    renderLeague();
+  }
+}
+
+function renderLeague() {
+  const data = dailyBoardData?.data;
+  const wm = data?.weekMe;
+  const nameEl = $('dp-league-name');
+  const subEl = $('dp-league-sub');
+  const barEl = $('dp-league-bar');
+  if (!wm) {
+    nameEl.textContent = 'Unplaced';
+    nameEl.dataset.league = '';
+    subEl.textContent = 'Finish a mission to join this week’s league.';
+    barEl.style.setProperty('--p', '0');
+    return;
+  }
+  const lg = leagueFor(wm.pct);
+  const idx = LEAGUES.findIndex((l) => l.key === lg.key);
+  const next = LEAGUES[idx + 1];
+  nameEl.textContent = lg.name;
+  nameEl.dataset.league = lg.key;
+  subEl.textContent = next
+    ? `#${fmtScore(wm.rank)} of ${fmtScore(data!.weekPlayers)} · top ${Math.round((1 - next.min) * 100)}% reaches ${next.name}`
+    : `#${fmtScore(wm.rank)} of ${fmtScore(data!.weekPlayers)} · the top of the world`;
+  const lo = lg.min;
+  const hi = next ? next.min : 1;
+  barEl.style.setProperty('--p', String(Math.max(0.04, Math.min(1, (wm.pct - lo) / Math.max(0.0001, hi - lo)))));
 }
 
 function renderDailyPage() {
-  const today = dayNumber();
-  const puzzle = todaysPuzzle();
+  const today = challengeDay();
+  const ch = challengeFor(today);
+  const info = missionBrief(ch);
+  const meta = MISSIONS[ch.kind];
   const rec = dailyState.day(today);
   const state = dailyState.get();
-  const tries = rec?.tries ?? [];
-  const top = tries.length ? Math.max(...tries) : 0;
-  const done = !!rec?.done;
+  const left = dailyState.triesLeft(today);
+  const played = !!rec?.tries.length;
 
-  $('dp-eyebrow').textContent = `Puzzle #${today}`;
-  const preview = $('dp-preview');
-  preview.innerHTML = dailyPreview!.svg;
-  preview.classList.toggle('is-done', done);
-
-  $('dp-tries').innerHTML = Array.from({ length: DAILY_TRIES }, (_, i) => {
-    const chain = tries[i];
-    const cls = chain === undefined ? (i === tries.length && !done ? 'now' : '') : chain >= puzzle.best ? 'win' : 'used';
-    return `<i class="${cls}">${chain === undefined ? '' : `×${chain}`}</i>`;
+  $('dp-kicker').textContent = `Daily · #${today}`;
+  $('dp-tag').textContent = `${WEEKDAY[weekdayOf(today)]} · ${meta.tag}`;
+  $('dp-glyph').innerHTML = missionGlyph(meta.glyph, 24);
+  $('dp-title').textContent = info.title;
+  $('dp-diff').innerHTML = diffPips(ch.difficulty);
+  $('dp-brief').textContent = info.brief;
+  $('dp-objective').textContent = info.objective;
+  $('dp-moves').textContent = String(ch.moves);
+  $('dp-par').textContent = ch.kind === 'wipeout' ? `${ch.par} mv` : ch.kind === 'demolition' ? String(ch.goal) : String(ch.par);
+  $('dp-par-k').textContent = ch.kind === 'demolition' ? 'Perfect shot' : 'Machine par';
+  $('dp-tries').innerHTML = Array.from({ length: CHALLENGE_TRIES }, (_, i) => {
+    const t = rec?.tries[i];
+    const usedOnly = !t && i < (rec?.used ?? 0);
+    return `<i class="${t ? (t.cleared ? 'win' : 'used') : usedOnly ? 'used' : i === (rec?.used ?? 0) ? 'now' : ''}"></i>`;
   }).join('');
 
-  const status = $('dp-status');
-  const play = $('dp-play-btn');
-  if (done) {
-    status.textContent =
-      top >= puzzle.best ? `Perfect. You found the ×${puzzle.best} chain.` : `Your best was ×${top}. The board held a ×${puzzle.best}.`;
-    play.textContent = 'See result';
-  } else if (tries.length) {
-    const left = DAILY_TRIES - tries.length;
-    status.textContent = `Best so far ×${top}. The deepest chain is ×${puzzle.best}.`;
-    play.textContent = `Keep going · ${left} ${left === 1 ? 'try' : 'tries'} left`;
+  if (!dailyPreview || dailyPreview.day !== today) dailyPreview = { day: today, svg: challengeSvg(ch) };
+  $('dp-preview').innerHTML = dailyPreview.svg;
+
+  const result = $('dp-result');
+  if (played && rec) {
+    result.classList.remove('hidden');
+    result.innerHTML =
+      `<span class="dp-r-stars">${starIcons(rec.stars, 'md')}</span>` +
+      `<span class="dp-r-score"><b>${fmtScore(rec.best)}</b><small>pts</small></span>` +
+      `<span class="dp-r-rank">${rec.rank ? `#${fmtScore(rec.rank)} · ${topPctLabel(rec.pct ?? 0)}` : 'Not ranked yet'}</span>`;
   } else {
-    status.textContent = `The deepest chain on this board is ×${puzzle.best}. Can you find it in one move?`;
-    play.textContent = "Play today's puzzle";
+    result.classList.add('hidden');
   }
-  $('dp-share-btn').classList.toggle('hidden', !done);
 
-  $('dp-streak').textContent = String(dailyState.liveStreak(today));
-  $('dp-played').textContent = String(state.played);
-  $('dp-perfect').textContent = String(state.perfect);
+  const play = $('dp-play-btn');
+  const playLabel = play.querySelector('b')!;
+  const playSub = play.querySelector('small')!;
+  if (left <= 0 || rec?.stars === 3) {
+    playLabel.textContent = 'See result';
+    playSub.textContent = rec?.stars === 3 ? 'Flawless · come back tomorrow' : 'No tries left today';
+  } else if (played) {
+    playLabel.textContent = 'Beat your score';
+    playSub.textContent = `${left} ${left === 1 ? 'try' : 'tries'} left`;
+  } else {
+    playLabel.textContent = 'Start mission';
+    playSub.textContent = `${CHALLENGE_TRIES} tries · best one counts`;
+  }
+  $('dp-share-btn').classList.toggle('hidden', !played);
 
-  const now = new Date();
-  $('dp-week').innerHTML = Array.from({ length: 7 }, (_, k) => {
-    const back = 6 - k;
-    const day = today - back;
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
-    const label = d.toLocaleDateString(undefined, { weekday: 'narrow' });
-    const r = dailyState.day(day);
-    const best = r?.tries.length ? Math.max(...r.tries) : null;
-    const cls = !r || !r.tries.length ? (back === 0 ? 'open' : 'missed') : best! >= r.best ? 'solved' : 'tried';
-    const mark = cls === 'solved' ? '✓' : best !== null ? `×${best}` : back === 0 ? '·' : '';
-    return `<div class="dp-day ${cls}${back === 0 ? ' today' : ''}"><span class="dp-mark">${mark}</span><span class="dp-dow">${label}</span></div>`;
-  }).join('');
+  // Streak and freezes.
+  const streak = dailyState.liveStreak(today);
+  $('dp-streak').textContent = String(streak);
+  $('dp-streak-best').textContent = `Best ${state.bestStreak}`;
+  $('dp-freezes').innerHTML = Array.from({ length: MAX_FREEZES }, (_, i) => `<i class="${i < state.freezes ? 'on' : ''}" title="Streak freeze"></i>`).join('');
+  const toNext = 7 - (streak % 7);
+  $('dp-streak-sub').textContent =
+    state.freezes >= MAX_FREEZES ? 'Freezes full. A missed day is covered.' : `${toNext} more ${toNext === 1 ? 'day' : 'days'} banks a freeze`;
+
+  // This week: one cell per day, the mission and your stars.
+  const weekStars = dailyState.weekStars(today);
+  const monday = weekOf(today) * 7 - 2;
+  $('dp-week').innerHTML = weekStars
+    .map((s, i) => {
+      const day = monday + i;
+      const m = missionFor(day);
+      const future = day > today;
+      const cls = day === today ? 'today' : future ? 'future' : s === null ? 'missed' : 'done';
+      const stars = s === null ? '' : `<span class="dw-stars">${'★'.repeat(s)}<em>${'★'.repeat(3 - s)}</em></span>`;
+      return (
+        `<div class="dw-day ${cls}"><span class="dw-dow">${WEEKDAY[weekdayOf(day)].slice(0, 3)}</span>` +
+        `<span class="dw-glyph">${missionGlyph(MISSIONS[m.kind].glyph, 16)}</span>${stars}</div>`
+      );
+    })
+    .join('');
+  const weekTotal = weekStars.reduce<number>((a, s) => a + (s ?? 0), 0);
+  $('dp-week-total').textContent = `${weekTotal} / 21 ★`;
+
+  // Tomorrow, so there is a reason to come back.
+  const tm = missionFor(today + 1);
+  $('dp-next-glyph').innerHTML = missionGlyph(MISSIONS[tm.kind].glyph, 20);
+  $('dp-next-name').textContent = MISSIONS[tm.kind].name;
+  $('dp-next-diff').innerHTML = diffPips(tm.difficulty);
 
   const tick = () => {
-    const ms = msUntilNextDay();
-    const hh = Math.floor(ms / 3_600_000);
-    const mm = Math.floor((ms % 3_600_000) / 60_000);
-    const ss = Math.floor((ms % 60_000) / 1000);
-    $('dp-countdown').textContent = `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
-    // Midnight passed while the page was open: a new puzzle is out.
-    if (dayNumber() !== today && !screenDailyPage.classList.contains('hidden')) renderDailyPage();
+    const ms = msUntilNextChallenge();
+    const txt = countdownText(ms);
+    $('dp-countdown').textContent = txt;
+    $('dp-next-in').textContent = `unlocks in ${txt}`;
+    if (challengeDay() !== today && !screenDailyPage.classList.contains('hidden')) renderDailyPage();
   };
   tick();
   clearInterval(dailyPageTimer);
   dailyPageTimer = window.setInterval(tick, 1000);
+  renderDailyBoard();
+  renderLeague();
+  void loadDailyBoard();
 }
 
 $('dp-play-btn').addEventListener('click', () => dailyBtn.click());
 $('dp-share-btn').addEventListener('click', () => $('daily-share-btn').click());
+document.querySelectorAll<HTMLElement>('#dp-seg [data-board]').forEach((b) =>
+  b.addEventListener('click', () => {
+    sfx.buttonTap();
+    dailyBoardTab = b.dataset.board === 'week' ? 'week' : 'day';
+    renderDailyBoard();
+  })
+);
 
 // ---------- Profile page extras ----------
 function openSettings() {
@@ -6633,6 +7799,8 @@ screenSettings.querySelector('.settings-tabs')!.addEventListener('keydown', (e) 
   ke.preventDefault();
 });
 $('profile-settings-btn').addEventListener('click', openSettings);
+// The close key in the sheet's header does exactly what Done does.
+$('settings-x').addEventListener('click', () => $('settings-close-btn').click());
 // Mid-match: volume, graphics and Nova can be changed without leaving the
 // board. Graphics changes apply to the live renderer as they are picked.
 $('settings-btn-game').addEventListener('click', openSettings);
@@ -6647,18 +7815,11 @@ selectLobbyMode(DEFAULT_MODE);
 selectQuickMode(DEFAULT_MODE);
 initProfile({
   tap: () => sfx.buttonTap(),
-  // The name field already exists on the online screen, with its own
-  // validation and its own save button. Sending the player there beats a
-  // second rename control that has to be kept in step with the first.
-  onRename: () => {
-    // Opening the field here would not survive: the online screen mints or
-    // reloads the account first, and that round trip ends by deciding whether
-    // the field should be open — closing it again for anyone who already has a
-    // name, which is everyone who would press this button. The flag is read
-    // once the account settles instead.
-    wantsRename = true;
-    goTab('online');
-  },
+  // Renaming happens on the profile itself, through the same save the
+  // Online field uses, so both places stay in step.
+  currentName: () => account.profile?.name || callsign,
+  maxName: MAX_CALLSIGN_LENGTH,
+  onRename: (name) => commitCallsign(name),
   // The title screen shows a summary line that includes the account, so it
   // has to be redrawn when the account changes underneath it.
   onChanged: () => renderProfileStrip(),
@@ -6668,7 +7829,6 @@ initProfile({
 // so a swipe and a tap can never leave the app in different states.
 for (const [screenId, closeId] of [
   ['screen-settings', 'settings-close-btn'],
-  ['screen-setup', 'setup-close-btn'],
   ['screen-howto', 'howto-close-btn'],
   ['screen-cpu', 'cpu-close-btn'],
   ['screen-daily', 'daily-close-btn'],
@@ -6690,8 +7850,8 @@ buildChatPalette();
 showHowtoPage(0);
 renderProfileStrip();
 updateMuteIcon();
-// showScreen does more than reveal a section now — it starts and stops attract
-// mode — so the title screen has to be entered through it like any other.
+// showScreen does more than reveal a section now — it starts the home film and
+// the renderer prefetch — so the title screen has to be entered through it.
 if (!checkRoomLinkParam()) {
   showScreen(screenMenu);
   // First launch only: Nova introduces herself and offers the lesson.
@@ -6705,6 +7865,7 @@ void initNative({
 });
 telemetry.start();
 exposeDebug();
+if (import.meta.env.DEV && new URLSearchParams(location.search).has('powerlab')) void startPowerLab();
 // The account, if this device has one, fills in the home screen's name and
 // avatar. Deferred past first paint — it is a network round trip, and the
 // menu must never wait on one.
@@ -6725,6 +7886,43 @@ setTimeout(() => {
 // handler, so without this there is no Android app.
 // Not in the installed app: there the whole game already ships inside the
 // APK, so a worker would only add a second, staler copy of it.
+// ---------- Install as a web app ----------
+/* On the website the home screen offers "Install app": Chrome, Edge and
+ * Samsung Internet hand over their install prompt (beforeinstallprompt);
+ * Safari on iPhone and iPad has none, so there the button explains Add to
+ * Home Screen. Hidden in the Android app and once installed. */
+if (!isNative) {
+  const btn = document.getElementById('install-btn');
+  const standalone = () =>
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let deferred: (Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> }) | null = null;
+  const show = (on: boolean) => btn?.classList.toggle('hidden', !on || standalone());
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferred = e as typeof deferred;
+    show(true);
+  });
+  window.addEventListener('appinstalled', () => {
+    deferred = null;
+    show(false);
+  });
+  if (ios) show(true);
+  btn?.addEventListener('click', async () => {
+    sfx.buttonTap?.();
+    if (deferred) {
+      const d = deferred;
+      deferred = null;
+      await d.prompt();
+      const { outcome } = await d.userChoice;
+      if (outcome === 'accepted') show(false);
+      return;
+    }
+    if (ios) window.alert('To install FISSILE: tap the Share button in Safari, then "Add to Home Screen".');
+  });
+}
+
 if (import.meta.env.PROD && !isNative && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     void navigator.serviceWorker.register('/sw.js').catch((err) => {
@@ -6733,4 +7931,89 @@ if (import.meta.env.PROD && !isNative && 'serviceWorker' in navigator) {
       console.warn('Service worker registration failed:', err);
     });
   });
+}
+
+// ---------- Power lab (dev server only) ----------
+/* http://localhost:5173/?powerlab — a pass-and-play Chaos board already full
+ * of orbs for both sides, and a panel that hands whoever's turn it is any
+ * power, as often as you like. For trying the power animations, sounds and
+ * standing looks live. Compiled out of production builds. */
+async function startPowerLab() {
+  if (!import.meta.env.DEV) return;
+  writeFlag(WELCOMED_KEY);
+  try {
+    localStorage.setItem('fissile-welcomed', '1');
+  } catch {
+    /* storage unavailable */
+  }
+  numPlayers = 2;
+  modeKey = 'chaos';
+  customBoard = false;
+  boardSizeKey = (new URLSearchParams(location.search).get('size') as BoardSizeKey) || 'medium';
+  await new Promise((r) => setTimeout(r, 400));
+  document.querySelectorAll('.overlay:not(.hidden)').forEach((el) => el.classList.add('hidden'));
+  activeBot = null;
+  showScreen(screenGame);
+  await startLocalGame();
+  labFill();
+  labPanel();
+}
+
+/** Fills every playable cell: you on one side, the other player on the
+ *  other, ragged in the middle, each cell one to (critical − 1) orbs. */
+function labFill() {
+  if (!engine || !renderer) return;
+  const e = engine;
+  for (let r = 0; r < e.rows; r++) {
+    for (let c = 0; c < e.cols; c++) {
+      const cell = e.getCell(r, c);
+      if (e.isVoid(r, c)) continue;
+      const side = r / (e.rows - 1) + (Math.random() - 0.5) * 0.5;
+      const cm = e.criticalMass(r, c);
+      cell.owner = side > 0.5 ? 0 : 1;
+      cell.orbs = 1 + Math.floor(Math.random() * Math.max(1, cm - 1));
+      if (cell.orbs >= cm) cell.orbs = cm - 1;
+    }
+  }
+  if (e.powers) e.powers.effects = [];
+  // Both have moved, so nobody counts as knocked out by an empty first turn.
+  const moved = (e as unknown as { hasMoved: Set<number> }).hasMoved;
+  e.players.forEach((pl) => moved.add(pl.id));
+  renderer.syncToEngine();
+  renderPowerBar();
+}
+
+function labGive(k: PowerKey) {
+  if (!engine?.powers || animating) return;
+  const id = engine.currentPlayer().id;
+  engine.powers.held = [...engine.powers.held.filter(([pid]) => pid !== id), [id, [k]]];
+  endAiming();
+  renderPowerBar();
+  armPower(k);
+}
+
+function labPanel() {
+  document.getElementById('power-lab')?.remove();
+  const el = document.createElement('div');
+  el.id = 'power-lab';
+  el.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:9999;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;max-width:96vw;padding:8px 10px;border-radius:14px;background:rgba(18,21,26,.92);border:1px solid rgba(58,217,255,.35);box-shadow:0 6px 20px rgba(0,0,0,.5);font:600 12px system-ui,sans-serif';
+  const btn = (label: string, color: string, on: () => void) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.style.cssText = `padding:7px 10px;border-radius:9px;border:1px solid ${color};background:#1d222a;color:${color};cursor:pointer;font:inherit`;
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      sfx.unlock();
+      on();
+    });
+    el.appendChild(b);
+  };
+  for (const k of Object.keys(POWERS) as PowerKey[]) btn(POWERS[k].name, POWERS[k].color, () => labGive(k));
+  btn('Refill board', '#3ad9ff', () => {
+    if (!animating) labFill();
+  });
+  btn('New board', '#9aa4b2', () => {
+    void startLocalGame().then(() => labFill());
+  });
+  document.body.appendChild(el);
 }

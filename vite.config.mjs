@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import * as lucide from 'lucide';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
@@ -41,6 +42,11 @@ const inlineIcons = {
 // while `npm run dev` is running is this.
 export default defineConfig({
   plugins: [inlineIcons],
+  // A local Wi-Fi / hotspot game runs the relay's GameRoom on the host phone;
+  // its one Workers import is swapped for a tiny stand-in.
+  resolve: {
+    alias: { 'cloudflare:workers': fileURLToPath(new URL('./src/lan/shim/cloudflare-workers.ts', import.meta.url)) },
+  },
   // The version the profile page shows, from the one place it is set.
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),

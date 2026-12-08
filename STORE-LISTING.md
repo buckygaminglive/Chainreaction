@@ -55,7 +55,7 @@ restraint decide games.
 
 SEVEN MODES
 • Classic — pure positioning and chain planning
-• Blitz — ten seconds a turn, clock enforced by the server
+• Blitz — five seconds a turn, clock enforced by the server
 • Chaos — a new lattice every match, with dead sites and catalysts
 • Power Cells — one engineered board you can actually learn
 • Team Battle — 2v2, turns alternating between sides

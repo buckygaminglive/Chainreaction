@@ -28,6 +28,8 @@ export interface PlayerProfile {
   losses: number;
   matches: number;
   bestChain: number;
+  /** Point-earning ranked finishes in a row; absent on old profiles. */
+  streak?: number;
   /** Key into the generated avatar set — see `src/render/avatar.ts`. Four
    *  bytes rather than an image, which is what keeps this out of the
    *  user-generated-content tier on the store listing. */
@@ -58,6 +60,8 @@ export interface MatchRecord {
   /** Finishing place and how many were in the match; absent on old records. */
   place?: number;
   players?: number;
+  /** The mode it was played in; absent on old records. */
+  mode?: string;
 }
 
 /**
@@ -129,7 +133,7 @@ export interface SeriesState {
  *  3: understands powers. A room plays with powers only when every seat is 3+.
  *  4: says `ready` once its search bomb is falling, so a matchmade game starts
  *     with every player at the same point of the drop. */
-export const CLIENT_VERSION = 4;
+export const CLIENT_VERSION = 5;
 
 /** What the host has set the room up as. Sent to everyone in it. */
 export interface LobbySettings {

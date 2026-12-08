@@ -74,10 +74,13 @@ export class GameEngine {
       case 'bomb':
       case 'shield':
         return cell.owner === me.id && cell.orbs > 0 && !(power === 'shield' && this.effectAt(r, c, 'shield'));
+      // Any enemy cell with orbs on it, shielded or frozen or not: taking it
+      // wipes whatever effect was on it. (It used to refuse primed cells and
+      // shielded ones, so Steal often said there was nowhere to use it.)
       case 'steal':
-        return this.isEnemy(cell.owner, me.id) && cell.orbs > 0 && cell.orbs < this.criticalMass(r, c) - 1;
+        return this.isEnemy(cell.owner, me.id) && cell.orbs > 0;
       case 'freeze':
-        return this.isEnemy(cell.owner, me.id) && cell.orbs > 0 && !this.effectAt(r, c, 'freeze');
+        return this.isEnemy(cell.owner, me.id) && cell.orbs > 0 && !this.effectAt(r, c, 'freeze') && !this.effectAt(r, c, 'shield');
       case 'surge':
         return this.area(r, c).some((p) => this.getCell(p.row, p.col).owner === me.id && this.getCell(p.row, p.col).orbs > 0);
       case 'blackhole':
@@ -183,6 +186,7 @@ export class GameEngine {
       case 'steal': {
         const cell = this.getCell(r!, c!);
         const from = cell.owner!;
+        // The cell changes hands exactly as it stands: every orb, now yours.
         cell.owner = player.id;
         pw.effects = pw.effects.filter((e) => !(e.row === r && e.col === c));
         events.push({ type: 'steal', player: player.id, row: r!, col: c!, from });

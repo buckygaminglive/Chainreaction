@@ -68,13 +68,50 @@ test('surge adds one to each of your cells in the area only', () => {
   assert.equal(g.getCell(1, 2).orbs, 1); assert.equal(g.getCell(4, 4).orbs, 1);
 });
 
-test('steal takes a quiet enemy cell, not one about to burst', () => {
+test('steal takes any enemy cell with every orb on it', () => {
   const g = game();
-  set(g, 2, 2, 1, 1); set(g, 2, 3, 1, 3); set(g, 0, 0, 0, 1);
-  give(g, 0, 'steal');
-  assert.equal(g.canUsePower('steal', 2, 3), false);
+  set(g, 2, 2, 1, 1); set(g, 2, 3, 1, 3); set(g, 0, 0, 0, 1); set(g, 5, 4, 1, 1);
+  give(g, 0, 'steal', 'steal');
+  assert.equal(g.canUsePower('steal', 2, 3), true, 'a primed cell can be stolen now');
+  g.usePower('steal', 2, 3);
+  assert.equal(g.getCell(2, 3).owner, 0);
+  assert.equal(g.getCell(2, 3).orbs, 3, 'the orb count is kept, only the colour changes');
+});
+
+test('a shield stops freeze but not steal, and a steal breaks the shield', () => {
+  const g = game();
+  set(g, 2, 2, 1, 2); set(g, 0, 0, 0, 1);
+  g.powers!.effects.push({ kind: 'shield', row: 2, col: 2, player: 1, turns: 3 });
+  give(g, 0, 'steal', 'freeze');
+  assert.equal(g.canUsePower('freeze', 2, 2), false);
+  assert.equal(g.canUsePower('steal', 2, 2), true);
   g.usePower('steal', 2, 2);
   assert.equal(g.getCell(2, 2).owner, 0);
+  assert.equal(g.effectAt(2, 2, 'shield'), undefined);
+});
+
+test('in real games every aimed power almost always has somewhere to go', async () => {
+  const { chooseMove } = await import('./ai.ts');
+  const misses: Record<string, number> = {};
+  const tries: Record<string, number> = {};
+  for (let seed = 1; seed <= 40; seed++) {
+    const g = new GameEngine({ rows: 9, cols: 6, players: players(2), powers: { seed } });
+    let rnd = seed;
+    const rng = () => ((rnd = (rnd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    for (let turn = 0; turn < 60 && !g.gameOver; turn++) {
+      if (turn > 6) for (const k of POWER_KEYS) {
+        if (k === 'timewarp') continue;
+        tries[k] = (tries[k] ?? 0) + 1;
+        give(g, g.currentPlayer().id, k);
+        if (!g.powerTargets(k).length) misses[k] = (misses[k] ?? 0) + 1;
+        give(g, g.currentPlayer().id);
+      }
+      const m = chooseMove(g, g.currentPlayer().id, 0.6, rng);
+      if (!m) break;
+      g.applyMove(m.row, m.col);
+    }
+  }
+  for (const k of Object.keys(tries)) assert.ok((misses[k] ?? 0) / tries[k] < 0.05, `${k} had no target in ${misses[k]} of ${tries[k]} positions`);
 });
 
 test('black hole wipes the area and can knock a player out', () => {
@@ -173,4 +210,17 @@ test('Chaos with powers is a classic board; without them it keeps its lattice', 
   assert.ok(plain.every((row) => row.every((k) => k === 'normal')));
   const old = layoutForMode('chaos', 11, 6, 777);
   assert.ok(old.some((row) => row.some((k) => k !== 'normal')));
+});
+
+test('the computer freezes the enemy cell that is about to take its board', async () => {
+  const { choosePower } = await import('./ai.ts');
+  const g = game(2, 4, 4);
+  // player 1's corner is one orb from bursting into two of player 0's loaded cells
+  set(g, 0, 0, 1, 1);
+  set(g, 0, 1, 0, 1); set(g, 1, 0, 0, 1); set(g, 1, 1, 0, 1);
+  set(g, 3, 3, 1, 1);
+  give(g, 0, 'freeze');
+  const pick = choosePower(g, 0, 1, () => 0);
+  assert.equal(pick?.power, 'freeze');
+  assert.deepEqual([pick?.row, pick?.col], [0, 0]);
 });

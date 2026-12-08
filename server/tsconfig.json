@@ -20,6 +20,10 @@
   "include": [
     "./**/*.ts",
     "../src/game/GameEngine.ts",
+    "../src/game/dailyChallenge.ts",
+    "../src/game/ai.ts",
+    "../src/game/powers.ts",
+    "../src/net/dailyProtocol.ts",
     "../src/game/types.ts",
     "../src/game/cells.ts",
     "../src/game/modes.ts",

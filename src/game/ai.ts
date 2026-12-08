@@ -47,7 +47,7 @@ function orbTotals(engine: GameEngine, playerId: number) {
  *  going critical — i.e. how much of my board the opponent can take on their
  *  very next move. This is the term that stops the AI from stacking orbs into
  *  an obviously doomed position. */
-function exposure(engine: GameEngine, playerId: number): number {
+export function exposure(engine: GameEngine, playerId: number): number {
   let count = 0;
   for (let r = 0; r < engine.rows; r++) {
     for (let c = 0; c < engine.cols; c++) {
@@ -69,7 +69,7 @@ function exposure(engine: GameEngine, playerId: number): number {
   return count;
 }
 
-function scorePosition(engine: GameEngine, playerId: number): number {
+export function scorePosition(engine: GameEngine, playerId: number): number {
   if (engine.gameOver) return engine.winner === playerId ? 10000 : -10000;
   const { mine, theirs, myCells, theirCells } = orbTotals(engine, playerId);
   return (mine - theirs) * 3 + (myCells - theirCells) * 2 - exposure(engine, playerId) * 4;
@@ -172,13 +172,58 @@ export function chooseMoveDeep(
   return best.move;
 }
 
+/** What a position is worth once the other side has answered. In a duel the
+ *  opponent's best reply is actually played out; with more seats, or when the
+ *  turn has come straight back (a Time Warp), it falls back to the board as
+ *  it stands — and a turn coming straight back is worth my best next move. */
+function afterReply(engine: GameEngine, playerId: number): number {
+  if (engine.gameOver) return scorePosition(engine, playerId);
+  if (engine.currentPlayer().id === playerId) {
+    let best = scorePosition(engine, playerId);
+    for (const move of engine.legalMoves()) {
+      const next = cloneEngine(engine);
+      next.applyMove(move.row, move.col);
+      best = Math.max(best, scorePosition(next, playerId));
+    }
+    return best;
+  }
+  if (engine.players.filter((p) => p.isAlive).length !== 2) return scorePosition(engine, playerId);
+  let worst = Infinity;
+  for (const reply of engine.legalMoves()) {
+    const after = cloneEngine(engine);
+    after.applyMove(reply.row, reply.col);
+    worst = Math.min(worst, scorePosition(after, playerId));
+  }
+  return worst === Infinity ? scorePosition(engine, playerId) : worst;
+}
+
+/** How many targets of one power get the full look-ahead. Freeze and Shield
+ *  change nothing until the reply, so their candidates are ranked by how much
+ *  is at stake around the cell instead of by the board straight after. */
+const POWER_BREADTH = 10;
+
+function stakeAround(engine: GameEngine, playerId: number, row: number, col: number): number {
+  let stake = engine.getCell(row, col).orbs;
+  for (const n of engine.neighborsOf(row, col)) {
+    const cell = engine.getCell(n.row, n.col);
+    if (cell.owner === null || cell.orbs <= 0) continue;
+    const loaded = cell.orbs >= engine.criticalMass(n.row, n.col) - 1;
+    stake += cell.owner === playerId ? cell.orbs : loaded ? 4 : 1;
+  }
+  return stake;
+}
+
 /**
  * Whether the computer should spend a power this turn, and where.
  *
- * Every held power is tried on every cell it can go on, on a copy of the
- * board, and scored like a move. A power costs the turn, so it is only used
- * when it beats the best ordinary move by a clear margin; a weaker opponent
- * sometimes simply forgets it has one.
+ * Every held power is tried on its likely targets on a copy of the board, and
+ * then — in a duel — the opponent's best answer is played out too. That second
+ * step is what makes Freeze, Shield and Time Warp worth anything: none of them
+ * changes the board on the turn it is used, only what the other side can do
+ * next. A power costs the turn, so it is spent only when it beats the best
+ * ordinary move by a margin; the margin drops when both slots are full (the
+ * next one earned would be wasted), and a weaker opponent sometimes simply
+ * forgets it is holding one.
  */
 export function choosePower(
   engine: GameEngine,
@@ -188,31 +233,51 @@ export function choosePower(
 ): { power: PowerKey; row?: number; col?: number } | null {
   const held = [...new Set(engine.heldBy(playerId))];
   if (!held.length || engine.currentPlayer().id !== playerId) return null;
-  if (rng() > 0.35 + skill * 0.65) return null;
+  if (rng() > 0.45 + skill * 0.55) return null;
 
+  // The ordinary move to beat: the strongest few one-ply moves, looked at the
+  // same way the powers are.
+  const moves = engine
+    .legalMoves()
+    .map((move) => {
+      const clone = cloneEngine(engine);
+      clone.applyMove(move.row, move.col);
+      return { clone, score: scorePosition(clone, playerId) };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6);
   let bestMove = -Infinity;
-  for (const move of engine.legalMoves()) {
-    const clone = cloneEngine(engine);
-    clone.applyMove(move.row, move.col);
-    bestMove = Math.max(bestMove, scorePosition(clone, playerId));
-  }
+  for (const m of moves) bestMove = Math.max(bestMove, m.clone.gameOver ? m.score : afterReply(m.clone, playerId));
+  if (bestMove >= 10000) return null; // a plain move already wins
 
   let best: { power: PowerKey; row?: number; col?: number; score: number } | null = null;
   for (const power of held) {
     const spots: ({ row: number; col: number } | null)[] = POWERS[power].target === 'none' ? [null] : engine.powerTargets(power);
-    for (const spot of spots) {
-      const clone = cloneEngine(engine);
-      const r = spot ? clone.usePower(power, spot.row, spot.col) : clone.usePower(power);
-      if (!r.events.length) continue;
-      let score = scorePosition(clone, playerId);
-      // A skipped opponent cannot punish anything this turn.
-      if (power === 'timewarp' && !clone.gameOver) score += exposure(clone, playerId) * 4;
-      if (!best || score > best.score) best = { power, ...(spot ?? {}), score };
+    const tried = spots
+      .map((spot) => {
+        const clone = cloneEngine(engine);
+        const r = spot ? clone.usePower(power, spot.row, spot.col) : clone.usePower(power);
+        if (!r.events.length) return null;
+        const quick = scorePosition(clone, playerId);
+        const rank = power === 'freeze' || power === 'shield' ? stakeAround(engine, playerId, spot!.row, spot!.col) : quick;
+        return { spot, clone, quick, rank };
+      })
+      .filter((t): t is NonNullable<typeof t> => t !== null)
+      .sort((a, b) => b.rank - a.rank)
+      .slice(0, POWER_BREADTH);
+    for (const t of tried) {
+      const score = t.clone.gameOver ? t.quick : afterReply(t.clone, playerId);
+      if (!best || score > best.score) best = { power, ...(t.spot ?? {}), score };
     }
   }
   if (!best) return null;
-  const won = best.score >= 10000;
-  if (!won && best.score < bestMove + 6) return null;
+  if (best.score >= 10000) {
+    const { score: _w, ...win } = best;
+    return win;
+  }
+  const full = engine.heldBy(playerId).length >= 2;
+  const margin = (full ? 1 : 5) + (1 - skill) * 6;
+  if (best.score < bestMove + margin) return null;
   const { score: _s, ...pick } = best;
   return pick;
 }

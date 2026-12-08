@@ -56,3 +56,62 @@ export function nextRankAt(rating: number): number | null {
   const next = RANKS[RANKS.indexOf(rankFor(rating)) + 1];
   return next ? next.min : null;
 }
+
+/** Each tier's metal as light / mid / dark, for the Ranks page's tier name,
+ *  progress bar and glow. The mid tone is the tier's `css` colour. */
+export const RANK_METAL: Record<string, [string, string, string]> = {
+  unranked: ['#e4e9ef', '#8a96a6', '#56606d'],
+  bronze: ['#f6c9a2', '#b0784c', '#6e4526'],
+  silver: ['#ffffff', '#9fadbd', '#5f6c7a'],
+  gold: ['#fff3c4', '#d9b64f', '#8a6a1e'],
+  platinum: ['#e6fffb', '#86d6cb', '#3f8a80'],
+  diamond: ['#e8f6ff', '#7cc2fa', '#2f6fa6'],
+  master: ['#f3eaff', '#c9abff', '#6f4fb0'],
+};
+
+/** Tiers split into three divisions (III, II, I), so a climb is a run of
+ *  small promotions instead of one long bar. Unranked and Master are whole. */
+const DIVIDED = new Set(['bronze', 'silver', 'gold', 'platinum', 'diamond']);
+const DIVISION_NAMES = ['III', 'II', 'I'];
+
+export interface RankStep {
+  rank: Rank;
+  /** 'III' | 'II' | 'I', or '' for a tier without divisions. */
+  division: string;
+  /** e.g. "Gold II". */
+  label: string;
+  /** Lowest rating of this step. */
+  min: number;
+  /** Rating where the next step starts, or null at the top. */
+  nextAt: number | null;
+  /** Name of the next step, or null at the top. */
+  nextLabel: string | null;
+  /** How far through this step, 0 to 1. */
+  progress: number;
+}
+
+/** The rank, division and progress for a rating. */
+export function rankStep(rating: number): RankStep {
+  const r = Math.max(0, Number(rating) || 0);
+  const rank = rankFor(r);
+  const idx = RANKS.indexOf(rank);
+  const next = RANKS[idx + 1] ?? null;
+  if (!DIVIDED.has(rank.key) || !next) {
+    const nextLabel = next ? (DIVIDED.has(next.key) ? `${next.name} III` : next.name) : null;
+    return { rank, division: '', label: rank.name, min: rank.min, nextAt: next ? next.min : null, nextLabel, progress: next ? rankProgress(r) : 1 };
+  }
+  const span = (next.min - rank.min) / 3;
+  const d = Math.min(2, Math.floor((r - rank.min) / span));
+  const min = Math.round(rank.min + span * d);
+  const nextAt = d === 2 ? next.min : Math.round(rank.min + span * (d + 1));
+  const nextLabel = d === 2 ? (DIVIDED.has(next.key) ? `${next.name} III` : next.name) : `${rank.name} ${DIVISION_NAMES[d + 1]}`;
+  return {
+    rank,
+    division: DIVISION_NAMES[d],
+    label: `${rank.name} ${DIVISION_NAMES[d]}`,
+    min,
+    nextAt,
+    nextLabel,
+    progress: Math.min(1, Math.max(0, (r - min) / (nextAt - min))),
+  };
+}

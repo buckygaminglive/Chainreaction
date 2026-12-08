@@ -119,7 +119,7 @@ function captionFor(mode: GameModeKey, round: number): string {
     case 'tournament':
       return 'first to three games';
     case 'blitz':
-      return 'ten seconds a turn';
+      return 'five seconds a turn';
     default:
       return 'a plain lattice — nothing but position';
   }

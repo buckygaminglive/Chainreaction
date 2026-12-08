@@ -18,8 +18,10 @@ import {
 } from './quality.ts';
 
 export type GraphicsPreset = 'auto' | QualityTier | 'custom';
-/** 0 = no cap: draw at whatever rate the screen refreshes (90/120Hz panels). */
-export type FpsCap = 30 | 60 | 0;
+/** 0 = no cap: draw at whatever rate the screen refreshes (90/120/144Hz
+ *  panels), the default. The renderer's RefreshPacer drops to a steady 60 on
+ *  a device that can't keep up with the screen. */
+export type FpsCap = 30 | 60 | 120 | 0;
 
 export interface GraphicsSettings {
   preset: GraphicsPreset;
@@ -29,6 +31,8 @@ export interface GraphicsSettings {
   showFps: boolean;
   /** The tier Auto settled on for this device, once measured. */
   autoTier: QualityTier | null;
+  /** Which renderer `autoTier` was measured on (AUTO_TIER_REV). */
+  autoRev: number;
   /** Tint a held cell (and the glow under it) in its owner's colour. Off
    *  leaves every cell graphite and the colour only in the orbs. A look
    *  preference rather than a quality control, so no preset changes it. */
@@ -37,12 +41,22 @@ export interface GraphicsSettings {
 
 const KEY = 'fissile.graphics.v1';
 
+/**
+ * Bumped when the renderer gets much cheaper. Auto only ever steps down, and
+ * remembers where it settled, so without this a phone demoted by an older,
+ * heavier renderer would stay on the blurrier tier for good. A tier measured
+ * on an older revision is forgotten and Auto measures the device again.
+ *   2: the board drawn in instanced batches (3.0.2).
+ */
+export const AUTO_TIER_REV = 2;
+
 export const DEFAULT_GRAPHICS: GraphicsSettings = {
   preset: 'auto',
   custom: { ...PRESETS.high },
-  fps: 60,
+  fps: 0,
   showFps: false,
   autoTier: null,
+  autoRev: AUTO_TIER_REV,
   cellColor: true,
 };
 
@@ -74,10 +88,20 @@ export function sanitizeGraphics(raw: unknown): GraphicsSettings {
       particles: pick(c.particles, PARTICLES, d.particles),
       orbDetail: pick(c.orbDetail, ORBS, d.orbDetail),
     },
-    fps: pick(Number(r.fps) as FpsCap, [30, 60, 0] as const, DEFAULT_GRAPHICS.fps),
+    // Up to 3.0.1 the default was a 60 cap, so a 60 saved by one of those
+    // builds is almost always the old default rather than a choice: it moves
+    // to the new default (the screen's own rate) once.
+    fps:
+      r.autoRev !== AUTO_TIER_REV && Number(r.fps) === 60
+        ? DEFAULT_GRAPHICS.fps
+        : pick(Number(r.fps) as FpsCap, [30, 60, 120, 0] as const, DEFAULT_GRAPHICS.fps),
     showFps: r.showFps === true,
     cellColor: r.cellColor !== false,
-    autoTier: r.autoTier === null ? null : pick(r.autoTier, TIER_ORDER, null as unknown as QualityTier) ?? null,
+    autoTier:
+      r.autoRev !== AUTO_TIER_REV || r.autoTier === null
+        ? null
+        : pick(r.autoTier, TIER_ORDER, null as unknown as QualityTier) ?? null,
+    autoRev: AUTO_TIER_REV,
   };
 }
 

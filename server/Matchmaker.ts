@@ -141,7 +141,8 @@ export class Matchmaker extends DurableObject<MatchmakerEnv> {
       const inRooms = Array.from(this.listings.values()).reduce((n, r) => n + r.players, 0);
       // Players searching, per match size — what the ranked screen shows next
       // to each option.
-      const searching: Record<string, number> = { 2: 0, 3: 0, 4: 0 };
+      const searching: Record<string, number> = {};
+      for (let n = 2; n <= 10; n++) searching[n] = 0;
       for (const q of this.queue) searching[q.players ?? 2] = (searching[q.players ?? 2] ?? 0) + (q.filled ?? 1);
       await this.persist();
       return Response.json({ queued: this.queue.length, inRooms, searching });

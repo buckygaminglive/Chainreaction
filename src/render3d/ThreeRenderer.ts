@@ -1,18 +1,24 @@
 import {
   ACESFilmicToneMapping,
   AdditiveBlending,
+  BackSide,
   BoxGeometry,
   BufferGeometry,
+  CircleGeometry,
   Clock,
   Color,
+  ConeGeometry,
+  CylinderGeometry,
   DirectionalLight,
   DoubleSide,
   EdgesGeometry,
   Float32BufferAttribute,
   Group,
   HemisphereLight,
+  Line,
   LineBasicMaterial,
   LineSegments,
+  type Material,
   Mesh,
   MeshBasicMaterial,
   MeshPhysicalMaterial,
@@ -24,6 +30,7 @@ import {
   Raycaster,
   RingGeometry,
   Scene,
+  ShaderMaterial,
   SphereGeometry,
   Sprite,
   SpriteMaterial,
@@ -38,12 +45,16 @@ import type { GameEngine } from '../game/GameEngine';
 import type { CellEffect, CellKind, MoveEvent } from '../game/types';
 import { POWERS, type PowerKey } from '../game/powers';
 import { layoutFor } from '../render/orbLayout';
-import { BOARD_BG_BOTTOM, CELL_IDLE, GRID_LINE, type ColorTheme } from '../render/theme';
+import { CELL_IDLE, GRID_LINE, type ColorTheme } from '../render/theme';
 import { orbSurfaceTexture } from './orbSurfaceTexture';
+import { diskMaterial, frameGlowTexture, frostTexture, shieldMaterial } from './powerLooks';
 import { Fx, haloTexture, punchCamera, shakeCamera, travelOrb3d } from './fx3d';
+import { PROXY_LAYER, ProxyBatcher } from './batch';
 import {
   FrameWatcher,
   ORB_SEGMENTS,
+  ORB_SHADOW_SEGMENTS,
+  RefreshPacer,
   PARTICLE_DENSITY,
   SHADOW_MAP_SIZE,
   nextTierDown,
@@ -78,6 +89,8 @@ interface CellView {
   haloMat: MeshBasicMaterial;
   /** Transient extra glow from a capture or a landing, decaying each frame. */
   haloBoost: number;
+  /** Tweens running on the orb cluster (see track / stopTweens). */
+  tweens: gsap.core.Tween[];
 }
 
 /** Per-orb idle motion: a revolution around the cluster center on a randomly
@@ -133,15 +146,9 @@ export class ThreeRenderer {
   private frames = new FrameWatcher();
   private unsubscribeGraphics: (() => void) | null = null;
   /** Frame-rate cap and FPS meter bookkeeping. */
-  private lastDrawAt = 0;
-  /** Until when the board counts as busy (a move resolving, a celebration, a
-   *  finger on the glass). In Auto, a board that is not busy draws at 30fps:
-   *  the orbs' slow idle drift looks the same, and the GPU does half the work,
-   *  which is what keeps a phone from warming up over a long match. */
-  private busyUntil = 0;
-  markBusy(ms = 600) {
-    this.busyUntil = Math.max(this.busyUntil, performance.now() + ms);
-  }
+  /** When the next frame is due under a frame-rate cap. */
+  private nextDrawAt = 0;
+  private pacer = new RefreshPacer();
   private fpsFrames = 0;
   private fpsSince = 0;
   /** Called about twice a second with the measured frame rate. */
@@ -162,6 +169,8 @@ export class ThreeRenderer {
   private voidTileMat = new MeshStandardMaterial({ color: 0x080a0e, roughness: 1, metalness: 0 });
   private tileMatCache = new Map<number, MeshStandardMaterial>();
   private orbMatCache = new Map<number, MeshStandardMaterial>();
+  /** Orbs locked in ice: the owner's colour gone pale and frosted, dull. */
+  private frozenOrbMatCache = new Map<number, MeshStandardMaterial>();
   private ringMatCache = new Map<number, MeshBasicMaterial>();
   /** Substrate plate + etched frame/tick marks, disposed together on teardown. */
   private substrateParts: { geo: BufferGeometry; mat: MeshBasicMaterial | LineBasicMaterial | MeshStandardMaterial }[] = [];
@@ -169,9 +178,6 @@ export class ThreeRenderer {
    *  from substrateParts, which exists only for disposal. */
   private frameMat: LineBasicMaterial | null = null;
   private plateMat: MeshStandardMaterial | null = null;
-  // Reused every frame by updateOrbits so per-orb motion allocates nothing.
-  private scratchCenter = new Vector3();
-  private scratchRel = new Vector3();
   /** Pooled sparks, shockwaves and flashes. */
   private fx!: Fx;
   /** performance.now() for the frame being drawn. */
@@ -184,6 +190,11 @@ export class ThreeRenderer {
   /** Bumped to stop a running takeover's drop-and-blast loop. */
   private finaleRun = 0;
   private haloGeo = new PlaneGeometry(CELL_SIZE * 1.18, CELL_SIZE * 1.18);
+  /** Draws the board's repeated meshes (orbs, tiles, glows, rings) in a few
+   *  instanced calls instead of one each — see batch.ts. */
+  private batcher!: ProxyBatcher;
+  /** Orb meshes taken off the board, kept for the next cluster (drawCell). */
+  private orbPool: Mesh[] = [];
   /** Outline around the cell the last move was played on, so a player who
    *  looked away — or is passing the phone — can see what just happened. */
   private lastMove!: Mesh;
@@ -193,8 +204,13 @@ export class ThreeRenderer {
     opacity: 0,
     depthWrite: false,
     side: DoubleSide,
+    forceSinglePass: true,
   });
-  private lastMoveGeo = new RingGeometry(CELL_SIZE * 0.6, CELL_SIZE * 0.645, 4, 1);
+  private lastMoveGeo = new RingGeometry(CELL_SIZE * 0.6, CELL_SIZE * 0.655, 4, 1);
+  /** A soft halo in the mover's colour round the last-move frame. */
+  private lastMoveGlow!: Mesh;
+  private lastMoveGlowMat = new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, blending: AdditiveBlending });
+  private lastMoveGlowGeo = new PlaneGeometry(CELL_SIZE * 1.7, CELL_SIZE * 1.7);
   /** The lesson's "tap here": a pulsing frame on one cell, built on first use. */
   private hint: Mesh | null = null;
   private hintGeo: RingGeometry | null = null;
@@ -204,10 +220,20 @@ export class ThreeRenderer {
     opacity: 0,
     depthWrite: false,
     side: DoubleSide,
+    forceSinglePass: true,
   });
 
   /** Ice blocks and shield domes standing on cells, keyed kind:row:col. */
-  private effectViews = new Map<string, { group: Group; kind: CellEffect['kind']; mats: (MeshBasicMaterial | LineBasicMaterial)[] }>();
+  private effectViews = new Map<string, {
+    group: Group;
+    kind: CellEffect['kind'];
+    mats: Material[];
+    phase: number;
+  }>();
+  private iceBlockGeo = new RoundedBoxGeometry(CELL_SIZE * 0.9, 0.64, CELL_SIZE * 0.9, 3, 0.07);
+  private shieldDomeGeo = new SphereGeometry(CELL_SIZE * 0.47, 40, 18, 0, Math.PI * 2, 0, Math.PI / 2);
+  private rimGeo = new RingGeometry(CELL_SIZE * 0.42, CELL_SIZE * 0.5, 40);
+  private hexRingGeo = new RingGeometry(CELL_SIZE * 0.52, CELL_SIZE * 0.56, 6);
   private iceGeo = new BoxGeometry(CELL_SIZE * 0.9, 0.62, CELL_SIZE * 0.9);
   private iceEdges = new EdgesGeometry(this.iceGeo);
   private domeGeo = new SphereGeometry(CELL_SIZE * 0.44, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2);
@@ -226,11 +252,9 @@ export class ThreeRenderer {
    *  worse signal than no hover at all. */
   private canHover: (row: number, col: number) => boolean = () => false;
   private onPointerDownBound = (e: PointerEvent) => {
-    this.markBusy(800);
     this.handlePointerDown(e);
   };
   private onPointerMoveBound = (e: PointerEvent) => {
-    this.markBusy(300);
     this.handlePointerMove(e);
   };
   private onPointerLeaveBound = () => this.setHover(null);
@@ -301,6 +325,12 @@ export class ThreeRenderer {
     host.appendChild(this.renderer.domElement);
 
     this.scene.add(this.boardGroup, this.fxGroup);
+    // World matrices are brought up to date once a frame in prepareFrame, just
+    // before the batches read them; the render need not do it a second time.
+    this.scene.matrixWorldAutoUpdate = false;
+    this.batcher = new ProxyBatcher(this.scene);
+    // Batched tiles are on the proxy layer, and taps still have to find them.
+    this.raycaster.layers.enable(PROXY_LAYER);
     this.fx = new Fx(this.fxGroup);
     this.fx.setDensity(PARTICLE_DENSITY[this.gfx.particles]);
     this.applyTextureFiltering();
@@ -308,6 +338,15 @@ export class ThreeRenderer {
     this.setupLights();
     this.buildGrid();
     this.buildLastMoveMarker();
+    this.batchOrbs();
+    this.batcher.add(this.tileGeo);
+    this.batcher.add(this.criticalRingGeo);
+    // Every glow has its own colour and opacity, so they are drawn with one
+    // shared material that takes both per instance.
+    this.batcher.add(
+      this.haloGeo,
+      new MeshBasicMaterial({ map: haloTexture(), transparent: true, depthWrite: false, blending: AdditiveBlending })
+    );
     this.layout();
 
     this.ro = new ResizeObserver(() => this.layout());
@@ -358,27 +397,53 @@ export class ThreeRenderer {
       this.raf = requestAnimationFrame(loop);
       if (this.suspended) return;
       const settings = getGraphics();
-      // Frame-rate cap: skip the vsync ticks in between. The 2ms slack keeps
-      // a 60 cap on a 60Hz screen from dropping frames to timer jitter.
       let cap: number = settings.fps;
+      // The title-screen board sits dimmed behind the menu: 24fps is plenty.
+      // A live board runs at the player's cap even when nothing is going
+      // off: the orbs never stop orbiting, and dropping the rate between
+      // moves made the board visibly stutter every time it switched.
       if (this.background) {
-        // The title-screen board sits dimmed behind the menu: 24fps is plenty.
         cap = 24;
-      } else if (settings.preset === 'auto' && now > this.busyUntil && !this.fx.busy) {
-        cap = 30;
+      } else {
+        if (this.pacer.tick(now)) console.info('[render] trying the full refresh rate again');
+        if (this.pacer.limit && (cap === 0 || cap > this.pacer.limit)) cap = this.pacer.limit;
       }
-      if (cap > 0 && this.lastDrawAt && now - this.lastDrawAt < 1000 / cap - 2) return;
-      this.lastDrawAt = now;
-      if (!this.background && settings.preset === 'auto') {
-        // Judged against the cap: a 30fps cap is not a slow device.
-        const budget = cap > 0 && cap <= 30 ? 45 : 22;
-        if (this.frames.sample(now, budget)) this.stepDownQuality();
+      // Frame-rate cap: skip the vsync ticks in between. The due time is
+      // accumulated rather than measured from the last frame, so the average
+      // rate holds on a screen whose rate isn't a multiple of the cap: 60 on
+      // a 90Hz screen draws two refreshes in three, where "16ms since the
+      // last frame" drew one in two and gave 45. Vsync times jitter, so a
+      // frame a little early still counts as on time.
+      if (cap > 0) {
+        const interval = 1000 / cap;
+        if (now < this.nextDrawAt - Math.min(2, interval * 0.2)) return;
+        // After a stall, start again from now rather than racing to catch up.
+        this.nextDrawAt = this.nextDrawAt + interval < now ? now + interval : this.nextDrawAt + interval;
+      }
+      if (!this.background) {
+        if (this.pacer.drew(now, cap > 0 ? 1000 / cap : 0)) {
+          console.info(`[render] capped at ${this.pacer.limit}fps: frames kept missing a ${Math.round(1000 / this.pacer.refreshMs)}Hz screen`);
+        }
+        if (settings.preset === 'auto') {
+          // Judged against the cap: a 30fps cap is not a slow device.
+          const budget = cap > 0 && cap <= 30 ? 45 : 22;
+          if (this.frames.sample(now, budget)) this.stepDownQuality();
+        }
       }
       this.tick();
+      this.prepareFrame();
       this.renderer.render(this.scene, this.camera);
       this.countFrame(now);
     };
     this.raf = requestAnimationFrame(loop);
+  }
+
+  /** World matrices, then the instanced batches that are drawn in place of
+   *  the board's individual meshes. */
+  private prepareFrame() {
+    this.scene.updateMatrixWorld();
+    this.batcher.sync([this.boardGroup, this.fxGroup]);
+    this.fx.sync(this.camera);
   }
 
   private countFrame(now: number) {
@@ -441,6 +506,8 @@ export class ThreeRenderer {
     this.fx.setDensity(PARTICLE_DENSITY[next.particles]);
     // Judge the new settings on their own frames, not the old ones'.
     this.frames.reset();
+    this.pacer.reset();
+    this.nextDrawAt = 0;
   }
 
   private applyShadows(force: boolean) {
@@ -461,15 +528,34 @@ export class ThreeRenderer {
       if (!mesh.material) return;
       for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) m.needsUpdate = true;
     });
+    this.batchOrbs();
+  }
+
+  /** The coarse sphere orbs cast their shadows with (ORB_SHADOW_SEGMENTS). */
+  private orbShadowGeo: SphereGeometry | null = null;
+
+  /** Registers the orb sphere with the batcher, with a shadow stand-in for
+   *  the current shadow level. */
+  private batchOrbs() {
+    if (!this.batcher) return;
+    const old = this.orbShadowGeo;
+    const level = this.gfx.shadows;
+    this.orbShadowGeo = level === 'off' ? null : new SphereGeometry(ORB_RADIUS, ...ORB_SHADOW_SEGMENTS[level]);
+    this.batcher.add(this.orbGeo, undefined, this.orbShadowGeo ?? undefined);
+    old?.dispose();
   }
 
   /** New orb geometry and materials for a different orb detail level. */
   private rebuildOrbs() {
     const [w, h] = ORB_SEGMENTS[this.gfx.orbDetail];
     const old = this.orbGeo;
+    this.batcher.forget(old);
     this.orbGeo = new SphereGeometry(ORB_RADIUS, w, h);
+    this.batchOrbs();
     for (const m of this.orbMatCache.values()) m.dispose();
     this.orbMatCache.clear();
+    for (const m of this.frozenOrbMatCache.values()) m.dispose();
+    this.frozenOrbMatCache.clear();
     for (let r = 0; r < this.engine.rows; r++) {
       for (let c = 0; c < this.engine.cols; c++) this.drawCell(r, c);
     }
@@ -607,7 +693,7 @@ export class ThreeRenderer {
         halo.visible = false;
         this.boardGroup.add(halo);
 
-        rowCells.push({ tile, orbGroup, criticalRing, restScale: tile.scale.clone(), halo, haloMat, haloBoost: 0 });
+        rowCells.push({ tile, orbGroup, criticalRing, restScale: tile.scale.clone(), halo, haloMat, haloBoost: 0, tweens: [] });
         rowState.push({ owner: null, orbs: 0 });
       }
       this.cells.push(rowCells);
@@ -635,6 +721,12 @@ export class ThreeRenderer {
     this.lastMove.renderOrder = 3;
     this.lastMove.visible = false;
     this.boardGroup.add(this.lastMove);
+    this.lastMoveGlowMat.map = frameGlowTexture();
+    this.lastMoveGlow = new Mesh(this.lastMoveGlowGeo, this.lastMoveGlowMat);
+    this.lastMoveGlow.rotation.x = -Math.PI / 2;
+    this.lastMoveGlow.renderOrder = 2;
+    this.lastMoveGlow.visible = false;
+    this.boardGroup.add(this.lastMoveGlow);
   }
 
   /** Puts the pulsing hint frame on a cell, or takes it away with null. */
@@ -675,7 +767,19 @@ export class ThreeRenderer {
     this.lastMoveMat.opacity = 1;
     this.lastMove.scale.set(1.25, 1.25, 1);
     gsap.to(this.lastMove.scale, { x: 1, y: 1, duration: 0.35, ease: 'back.out(2.5)' });
-    gsap.to(this.lastMoveMat, { opacity: 0.55, duration: 0.6, ease: 'power2.out' });
+    gsap.to(this.lastMoveMat, { opacity: 0.9, duration: 0.6, ease: 'power2.out' });
+    // The halo flares as the move lands, then settles to a soft breathing glow.
+    const glow = this.lastMoveGlow;
+    if (glow) {
+      glow.position.set(p.x, TILE_HEIGHT + 0.006, p.z);
+      glow.visible = true;
+      this.lastMoveGlowMat.color.set(color);
+      gsap.killTweensOf(this.lastMoveGlowMat);
+      this.lastMoveGlowMat.opacity = 0.95;
+      gsap.timeline()
+        .to(this.lastMoveGlowMat, { opacity: 0.5, duration: 0.6, ease: 'power2.out' })
+        .to(this.lastMoveGlowMat, { opacity: 0.3, duration: 1.4, ease: 'sine.inOut', yoyo: true, repeat: -1 });
+    }
   }
 
   private materialForKind(kind: CellKind): MeshStandardMaterial {
@@ -745,7 +849,8 @@ export class ThreeRenderer {
     const pad = CELL_SIZE * 0.34;
     const plateGeo = new PlaneGeometry(boardW + pad * 2, boardD + pad * 2);
     const plateMat = new MeshStandardMaterial({
-      color: BOARD_BG_BOTTOM,
+      // Slate, not black: the tiles sit darker than it, so the lattice reads.
+      color: 0x1a2533,
       roughness: 0.95,
       metalness: 0.12,
       side: DoubleSide,
@@ -854,7 +959,6 @@ export class ThreeRenderer {
     if (on === this.turned) return;
     this.turned = on;
     this.layout();
-    this.markBusy(500);
   }
   private turned = false;
 
@@ -951,6 +1055,10 @@ export class ThreeRenderer {
         transparent: true,
         opacity: 0.7,
         side: DoubleSide,
+        // Transparent + DoubleSide makes Three draw back faces then front
+        // faces, flagging the material for a program rebuild around each
+        // pass, every frame. A flat ring has nothing to gain from it.
+        forceSinglePass: true,
         depthWrite: false,
       });
       this.ringMatCache.set(playerId, mat);
@@ -981,6 +1089,27 @@ export class ThreeRenderer {
     return mat;
   }
 
+  private isFrozenView(r: number, c: number) {
+    return this.effectViews.has(`freeze:${r}:${c}`);
+  }
+
+  private getFrozenOrbMaterial(playerId: number): MeshStandardMaterial {
+    let mat = this.frozenOrbMatCache.get(playerId);
+    if (!mat) {
+      const base = new Color(this.colorOf(playerId).base);
+      mat = new MeshStandardMaterial({
+        color: base.clone().lerp(new Color(0xd8f1ff), 0.38),
+        map: frostTexture(),
+        emissive: base.clone().lerp(new Color(0x3aa6e0), 0.45),
+        emissiveIntensity: 0.22,
+        roughness: 0.62,
+        metalness: 0.05,
+      });
+      this.frozenOrbMatCache.set(playerId, mat);
+    }
+    return mat;
+  }
+
   private drawCell(r: number, c: number) {
     const view = this.cells[r][c];
     const state = this.renderState[r][c];
@@ -989,6 +1118,7 @@ export class ThreeRenderer {
       const child = view.orbGroup.children[view.orbGroup.children.length - 1];
       view.orbGroup.remove(child);
       if (child instanceof Sprite) (child.material as SpriteMaterial).dispose();
+      else if (child instanceof Mesh && child.userData.orbit) this.orbPool.push(child);
     }
 
     view.tile.material =
@@ -1018,12 +1148,19 @@ export class ThreeRenderer {
     }
 
     const positions = layoutFor(state.orbs);
-    const orbMat = this.getOrbMaterial(state.owner);
+    const frozen = this.isFrozenView(r, c);
+    const orbMat = frozen ? this.getFrozenOrbMaterial(state.owner) : this.getOrbMaterial(state.owner);
 
     for (const [ox, oy] of positions) {
       const px = ox * CELL_SIZE * ORB_SPREAD;
       const pz = oy * CELL_SIZE * ORB_SPREAD;
-      const sphere = new Mesh(this.orbGeo, orbMat);
+      // Reused rather than built: a takeover or a long cascade rebuilds
+      // hundreds of clusters a second.
+      const sphere = this.orbPool.pop() ?? this.newOrbMesh(orbMat);
+      sphere.geometry = this.orbGeo;
+      sphere.material = orbMat;
+      sphere.visible = true;
+      sphere.scale.set(1, 1, 1);
       sphere.position.set(px, ORB_RADIUS, pz);
       sphere.castShadow = true;
       // Each orb revolves around the cluster's center on its OWN randomly
@@ -1037,22 +1174,50 @@ export class ThreeRenderer {
     }
   }
 
+  /** An orb mesh whose rotation is only ever set as a quaternion (the tumble
+   *  in updateOrbits). Three keeps an Euler copy in step with every quaternion
+   *  change, which nothing reads for an orb and which cost more than the
+   *  tumble itself across a full board, so that copy is switched off. */
+  private newOrbMesh(mat: MeshStandardMaterial): Mesh {
+    const m = new Mesh(this.orbGeo, mat);
+    m.quaternion._onChange(() => {});
+    return m;
+  }
+
   /** Gives one orb (or its emoji sprite) a random 3D orbit around the cluster
    *  center, plus its own tumble axis so its surface visibly turns too. Pass
    *  `share` to make a sprite follow the same orbit as its sphere. */
   private attachOrbitState(obj: Object3D, px: number, py: number, pz: number, share?: OrbitState) {
-    const orbit: OrbitState =
-      share ??
-      {
-        axis: new Vector3(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1).normalize(),
-        speed: (0.006 + Math.random() * 0.011) * (Math.random() < 0.5 ? -1 : 1),
-        angle: Math.random() * Math.PI * 2,
-        spinAxis: new Vector3(Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1).normalize(),
-        spinSpeed: (0.005 + Math.random() * 0.012) * (Math.random() < 0.5 ? -1 : 1),
-        spinAngle: Math.random() * Math.PI * 2,
-      };
+    const rnd = () => Math.random() * 2 - 1;
+    let orbit = share;
+    if (!orbit) {
+      // A pooled orb keeps its old state objects; they are re-rolled in place.
+      const old = obj.userData.orbit as OrbitState | undefined;
+      orbit = old ?? { axis: new Vector3(), speed: 0, angle: 0, spinAxis: new Vector3(), spinSpeed: 0, spinAngle: 0 };
+      orbit.axis.set(rnd(), rnd(), rnd()).normalize();
+      orbit.speed = (0.006 + Math.random() * 0.011) * (Math.random() < 0.5 ? -1 : 1);
+      orbit.angle = Math.random() * Math.PI * 2;
+      orbit.spinAxis.set(rnd(), rnd(), rnd()).normalize();
+      orbit.spinSpeed = (0.005 + Math.random() * 0.012) * (Math.random() < 0.5 ? -1 : 1);
+      orbit.spinAngle = Math.random() * Math.PI * 2;
+    }
     obj.userData.orbit = orbit;
-    obj.userData.orbitBase = new Vector3(px, py, pz);
+    const base = obj.userData.orbitBase as Vector3 | undefined;
+    if (base && !share) base.set(px, py, pz);
+    else obj.userData.orbitBase = new Vector3(px, py, pz);
+
+    // The orbit is the offset from the cluster centre swung round a fixed
+    // axis. By Rodrigues' formula that is p + a·cos(angle) + b·sin(angle),
+    // with p, a and b fixed for the orb's life, so each frame costs one
+    // sin/cos pair instead of building and applying a quaternion.
+    const k = orbit.axis;
+    const rx = px, ry = py - ORB_RADIUS, rz = pz;
+    const d = k.x * rx + k.y * ry + k.z * rz;
+    const path = (obj.userData.orbitPath as Float32Array | undefined) ?? new Float32Array(9);
+    path[0] = k.x * d; path[1] = k.y * d; path[2] = k.z * d;
+    path[3] = rx - path[0]; path[4] = ry - path[1]; path[5] = rz - path[2];
+    path[6] = k.y * rz - k.z * ry; path[7] = k.z * rx - k.x * rz; path[8] = k.x * ry - k.y * rx;
+    obj.userData.orbitPath = path;
   }
 
   /** Adopts the engine's current board wholesale.
@@ -1156,10 +1321,23 @@ export class ThreeRenderer {
     this.t += dt * 60;
     this.fx.update(dt);
     for (const v of this.effectViews.values()) {
-      if (v.kind !== 'shield') continue;
-      const spin = v.group.getObjectByName('spin');
-      if (spin) spin.rotation.y += dt * 0.8;
-      (v.mats[0] as MeshBasicMaterial).opacity = 0.12 + 0.06 * Math.sin(this.t * 0.08);
+      const k = this.t * 0.08 + v.phase;
+      if (v.kind === 'shield') {
+        const field = v.group.getObjectByName('field') as Mesh | undefined;
+        if (field) (field.material as ShaderMaterial).uniforms.uTime.value = this.nowMs / 1000 + v.phase;
+        const ring = v.group.getObjectByName('ring');
+        if (ring) ring.rotation.z += dt * 0.5;
+        const rim = v.group.getObjectByName('rim') as Mesh | undefined;
+        if (rim) {
+          const pulse = (Math.sin(k * 1.6) + 1) / 2;
+          (rim.material as MeshBasicMaterial).opacity = 0.25 + 0.45 * pulse;
+          rim.scale.setScalar(1 + 0.06 * pulse);
+        }
+      } else {
+        // The ice catches the light as it breathes.
+        const ice = v.group.getObjectByName('ice') as Mesh | undefined;
+        if (ice) (ice.material as MeshStandardMaterial).emissiveIntensity = 0.55 + 0.12 * Math.sin(k * 0.9);
+      }
     }
     const boostDecay = Math.exp(-dt * 5.5);
     const glowOn = this.gfx.glow && this.cellColorOn;
@@ -1204,6 +1382,16 @@ export class ThreeRenderer {
         // until it finishes; the idle motion below must not overwrite it each
         // frame, or every one of those animations is flattened to nothing.
         const animating = this.nowMs < (view.orbGroup.userData.animUntil ?? 0);
+        // Frozen: the orbs stop dead where the ice caught them. No orbit, no
+        // bob, no "about to blow" shiver.
+        if (this.isFrozenView(r, c)) {
+          if (!animating) {
+            view.orbGroup.position.y = TILE_HEIGHT;
+            view.orbGroup.scale.set(1, 1, 1);
+            view.orbGroup.userData.pulsing = false;
+          }
+          continue;
+        }
         const bob = Math.sin(this.t * 0.05 + seed) * 0.007;
         if (!animating) view.orbGroup.position.y = TILE_HEIGHT + bob;
 
@@ -1233,6 +1421,31 @@ export class ThreeRenderer {
     }
   }
 
+  /**
+   * Remembers a tween (or every tween in a timeline) on a cell's orb cluster,
+   * so stopTweens can stop it. gsap.killTweensOf does the same job by
+   * searching every running tween, and a big chain reaction calls it hundreds
+   * of times a beat with hundreds of tweens running.
+   */
+  private track<T extends gsap.core.Animation>(view: CellView, anim: T): T {
+    if (view.tweens.length > 8) view.tweens = view.tweens.filter((t) => t.progress() < 1);
+    if (anim instanceof gsap.core.Timeline) {
+      for (const t of anim.getChildren(true, true, false)) view.tweens.push(t as gsap.core.Tween);
+    } else {
+      view.tweens.push(anim as unknown as gsap.core.Tween);
+    }
+    return anim;
+  }
+
+  /** Stops a cell's cluster tweens that animate any of `targets`. */
+  private stopTweens(view: CellView, ...targets: object[]) {
+    view.tweens = view.tweens.filter((t) => {
+      if (!targets.includes(t.targets()[0] as object)) return true;
+      t.kill();
+      return false;
+    });
+  }
+
   /** Marks a cell's cluster as tween-driven for the next `ms`. */
   private holdForAnimation(view: CellView, ms: number) {
     view.orbGroup.userData.animUntil = performance.now() + ms;
@@ -1244,46 +1457,33 @@ export class ThreeRenderer {
    *  each other on crossing planes, which is what gives the group real
    *  volume when viewed straight down. */
   private updateOrbits(group: Group, step: number, speedMul: number, jitter = 0) {
-    const center = this.scratchCenter.set(0, ORB_RADIUS, 0);
+    const cy = ORB_RADIUS;
     for (const child of group.children) {
       const orbit = child.userData.orbit as OrbitState | undefined;
-      const base = child.userData.orbitBase as Vector3 | undefined;
-      if (!orbit || !base) continue;
+      const path = child.userData.orbitPath as Float32Array | undefined;
+      if (!orbit || !path) continue;
+      orbit.angle += orbit.speed * speedMul * step;
+      orbit.spinAngle += orbit.spinSpeed * speedMul * step;
 
-      // Only the sphere advances the shared clock; an emoji sprite reuses its
-      // sphere's orbit object and is always added right after it, so it reads
-      // the already-updated angle instead of double-stepping it.
-      if (child instanceof Mesh) {
-        orbit.angle += orbit.speed * speedMul * step;
-        orbit.spinAngle += orbit.spinSpeed * speedMul * step;
-      }
-
-      const rel = this.scratchRel.copy(base).sub(center);
-      if (rel.lengthSq() > 1e-6) {
-        rel.applyAxisAngle(orbit.axis, orbit.angle);
-        // Damp the vertical swing so an orb never dips through the tile it
-        // sits on, while still keeping obvious rise/fall parallax.
-        rel.y *= 0.7;
-        child.position.copy(center).add(rel);
-      } else {
-        // A lone orb sits at the cluster centre and has no orbit to follow,
-        // but it still has to be put back on its base every frame: without
-        // this the tremble below was added to last frame's position, and a
-        // single near-critical orb (any corner holding one) random-walked off
-        // its cell and eventually off the board.
-        child.position.copy(base);
-      }
+      // Damp the vertical swing so an orb never dips through the tile it sits
+      // on, while still keeping obvious rise/fall parallax. A lone orb has a
+      // zero path and so sits on its base (the centre) every frame: re-based,
+      // never accumulated, so the tremble below can't walk it off its cell.
+      const co = Math.cos(orbit.angle), si = Math.sin(orbit.angle);
+      let x = path[0] + path[3] * co + path[6] * si;
+      let y = cy + (path[1] + path[4] * co + path[7] * si) * 0.7;
+      let z = path[2] + path[5] * co + path[8] * si;
       // A cell on the brink trembles. Re-based from the orbit every frame,
       // so the jitter never accumulates into drift.
-      if (jitter > 0 && child instanceof Mesh) {
-        child.position.x += (Math.random() - 0.5) * jitter;
-        child.position.y += (Math.random() - 0.5) * jitter * 0.6;
-        child.position.z += (Math.random() - 0.5) * jitter;
+      if (jitter > 0) {
+        x += (Math.random() - 0.5) * jitter;
+        y += (Math.random() - 0.5) * jitter * 0.6;
+        z += (Math.random() - 0.5) * jitter;
       }
+      child.position.set(x, y, z);
 
-      if (child instanceof Mesh) {
-        child.setRotationFromAxisAngle(orbit.spinAxis, orbit.spinAngle);
-      }
+      const h = orbit.spinAngle * 0.5, sh = Math.sin(h), a = orbit.spinAxis;
+      child.quaternion.set(a.x * sh, a.y * sh, a.z * sh, Math.cos(h));
     }
   }
 
@@ -1307,13 +1507,7 @@ export class ThreeRenderer {
     onWaveSettled?: (wave: number, cellsExploded: number, captured: number) => void,
     onBlast?: (wave: number, cellsExploded: number) => void
   ): Promise<void> {
-    // Full frame rate for the whole cascade, and a moment after it settles.
-    this.busyUntil = Number.POSITIVE_INFINITY;
-    try {
-      await this.playEventsInner(events, onEventStart, onWaveSettled, onBlast);
-    } finally {
-      this.busyUntil = performance.now() + 700;
-    }
+    await this.playEventsInner(events, onEventStart, onWaveSettled, onBlast);
   }
 
   private async playEventsInner(
@@ -1371,70 +1565,138 @@ export class ThreeRenderer {
     return new Color(POWERS[power].color).getHex();
   }
 
+  private pause(sec: number): Promise<void> {
+    return new Promise<void>((resolve) => gsap.delayedCall(sec, resolve));
+  }
+
+  /**
+   * Adds one effect's own meshes to the board and returns the function that
+   * fades and frees them. Only for geometry and materials made for that one
+   * effect: everything under the objects is disposed afterwards.
+   */
+  private scratchFx(...objs: Object3D[]): (dur?: number) => void {
+    this.fxGroup.add(...objs);
+    let done = false;
+    return (dur = 0.3) => {
+      if (done) return;
+      done = true;
+      const mats = new Set<{ opacity: number; dispose(): void }>();
+      const geos = new Set<BufferGeometry>();
+      for (const o of objs)
+        o.traverse((n) => {
+          const m = (n as Mesh).material as unknown;
+          if (m) (Array.isArray(m) ? m : [m]).forEach((x) => mats.add(x as { opacity: number; dispose(): void }));
+          const g = (n as Mesh).geometry;
+          if (g) geos.add(g);
+        });
+      gsap.to([...mats], {
+        opacity: 0,
+        duration: dur,
+        onComplete: () => {
+          this.fxGroup.remove(...objs);
+          mats.forEach((m) => m.dispose());
+          geos.forEach((g) => g.dispose());
+        },
+      });
+    };
+  }
+
+  /** A jagged strike of light from one point to another: three strands, the
+   *  first white-hot, the others in the power's colour. */
+  private bolt(from: Vector3, to: Vector3, color: number, jitter = 0.16, segs = 10): Group {
+    const g = new Group();
+    for (let k = 0; k < 3; k++) {
+      const pts: number[] = [];
+      for (let i = 0; i <= segs; i++) {
+        const q = from.clone().lerp(to, i / segs);
+        if (i > 0 && i < segs) {
+          q.x += (Math.random() - 0.5) * jitter * 2;
+          q.z += (Math.random() - 0.5) * jitter * 2;
+          q.y += (Math.random() - 0.5) * jitter;
+        }
+        pts.push(q.x + k * 0.012, q.y, q.z);
+      }
+      const geo = new BufferGeometry();
+      geo.setAttribute('position', new Float32BufferAttribute(pts, 3));
+      const mat = new LineBasicMaterial({ color: k === 0 ? 0xffffff : color, transparent: true, opacity: 1, depthWrite: false, blending: AdditiveBlending });
+      const line = new Line(geo, mat);
+      line.renderOrder = 11;
+      g.add(line);
+    }
+    return g;
+  }
+
+  /** A flat additive mesh lying on the board. */
+  private floorMesh(geo: BufferGeometry, color: number, opacity = 1): Mesh {
+    const mat = new MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: DoubleSide, forceSinglePass: true, blending: AdditiveBlending });
+    const m = new Mesh(geo, mat);
+    m.rotation.x = -Math.PI / 2;
+    m.renderOrder = 8;
+    return m;
+  }
+
+  /** Where the last aimed power landed, for the event that follows it. */
+  private lastPowerAt: Vector3 | null = null;
+
   private async animatePower(ev: Extract<MoveEvent, { type: 'usePower' | 'surge' | 'steal' | 'blackhole' | 'effect' }>) {
-    const wait = (s: number) => new Promise<void>((resolve) => gsap.delayedCall(s, resolve));
     switch (ev.type) {
       case 'usePower': {
-        const color = this.powerColor(ev.power);
         if (ev.row === undefined || ev.col === undefined) {
-          // Time Warp: no cell, so the whole board takes the hit.
-          const centre = new Vector3(0, TILE_HEIGHT, 0);
-          const reach = Math.max(this.engine.rows, this.engine.cols) * CELL_SIZE * 0.75;
-          this.fx.ring(centre, color, reach, 0.9);
-          this.fx.ring(centre, color, reach * 0.6, 0.7);
-          this.fx.flash(centre.clone().setY(1), color, 4);
-          punchCamera(this.camera, 0.05);
-          await wait(0.55);
+          await this.animateTimeWarp();
           return;
         }
-        const p = this.homeOf(ev.row, ev.col);
-        await this.chargeIn(p, color);
+        const at = this.homeOf(ev.row, ev.col);
+        this.lastPowerAt = at;
         if (ev.power === 'bomb') {
-          // The cell fills to bursting, then the blast that follows takes it.
+          await this.animateBomb(ev.row, ev.col);
+          // The cell fills to bursting, and the blast that follows takes it.
           const state = this.renderState[ev.row][ev.col];
           state.orbs = Math.max(state.orbs, this.engine.criticalMass(ev.row, ev.col));
           this.drawCell(ev.row, ev.col);
           const view = this.cells[ev.row][ev.col];
           view.haloBoost = 1;
           this.holdForAnimation(view, 260);
-          gsap.fromTo(view.orbGroup.scale, { x: 0.6, y: 0.6, z: 0.6 }, { x: 1.25, y: 1.25, z: 1.25, duration: 0.22, ease: 'back.out(3)' });
-          shakeCamera(this.camera, this.baseCameraPos, 0.08);
-          await wait(0.24);
+          this.track(view, gsap.fromTo(view.orbGroup.scale, { x: 0.6, y: 0.6, z: 0.6 }, { x: 1.25, y: 1.25, z: 1.25, duration: 0.2, ease: 'back.out(3)' }));
+          await this.pause(0.18);
+        } else if (ev.power === 'surge') {
+          await this.strikeSurge(at);
+        } else if (ev.power === 'blackhole') {
+          // The pull starts before the hole opens.
+          this.fx.implode(at.clone().setY(at.y + 0.1), this.powerColor('blackhole'), 40, CELL_SIZE * 2.4, 0.6);
+          await this.pause(0.2);
+        } else if (ev.power === 'steal') {
+          await this.chargeIn(at, this.powerColor('steal'));
         }
+        // Freeze and Shield play out in full on their effect event.
         return;
       }
       case 'surge': {
         const color = this.powerColor('surge');
+        const centre = (this.lastPowerAt ?? this.homeOf(ev.cells[0]?.row ?? 0, ev.cells[0]?.col ?? 0)).clone().setY(TILE_HEIGHT + 0.35);
         ev.cells.forEach((cell, k) => {
-          gsap.delayedCall(k * 0.05, () => {
+          gsap.delayedCall(k * 0.06, () => {
+            const home = this.homeOf(cell.row, cell.col);
+            // An arc from the strike to each of your cells, then the cell pumps.
+            const arc = this.bolt(centre, home.clone().setY(TILE_HEIGHT + 0.3), color, 0.08, 6);
+            const release = this.scratchFx(arc);
+            gsap.delayedCall(0.1, () => release(0.18));
             this.renderState[cell.row][cell.col] = { owner: ev.player, orbs: cell.orbs };
             this.drawCell(cell.row, cell.col);
             const view = this.cells[cell.row][cell.col];
-            const p = this.cellPos(cell.row, cell.col);
             view.haloBoost = 1;
-            this.holdForAnimation(view, 520);
-            view.orbGroup.scale.set(0.5, 1.6, 0.5);
-            gsap.to(view.orbGroup.scale, { x: 1, y: 1, z: 1, duration: 0.5, ease: 'elastic.out(1.2, 0.4)' });
-            this.fx.ring(p, color, CELL_SIZE * 0.7, 0.4);
-            this.fx.burst(p.clone().setY(p.y + ORB_RADIUS), color, 8, 0.7);
+            this.holdForAnimation(view, 560);
+            view.orbGroup.scale.set(0.5, 1.7, 0.5);
+            this.track(view, gsap.to(view.orbGroup.scale, { x: 1, y: 1, z: 1, duration: 0.55, ease: 'elastic.out(1.2, 0.4)' }));
+            this.fx.ring(home, color, CELL_SIZE * 0.75, 0.42);
+            this.fx.rise(home.clone().setY(home.y + 0.05), color, 10, 0.3, 2.2);
+            this.fx.burst(home.clone().setY(home.y + ORB_RADIUS), color, 8, 0.7);
           });
         });
-        await wait(0.12 + ev.cells.length * 0.05 + 0.28);
+        await this.pause(0.18 + ev.cells.length * 0.06 + 0.3);
         return;
       }
       case 'steal': {
-        const color = this.powerColor('steal');
-        const view = this.cells[ev.row][ev.col];
-        const p = this.cellPos(ev.row, ev.col);
-        gsap.fromTo(view.tile.rotation, { y: 0 }, { y: Math.PI, duration: 0.5, ease: 'power3.inOut', onComplete: () => view.tile.rotation.set(0, 0, 0) });
-        await wait(0.22);
-        this.renderState[ev.row][ev.col].owner = ev.player;
-        this.drawCell(ev.row, ev.col);
-        view.haloBoost = 1;
-        this.fx.ring(p, color, CELL_SIZE * 0.9, 0.45);
-        this.fx.ring(p, this.colorOf(ev.player).base, CELL_SIZE * 0.6, 0.35);
-        this.fx.burst(p.clone().setY(p.y + ORB_RADIUS), color, 12, 0.8);
-        await wait(0.3);
+        await this.animateSteal(ev.row, ev.col, ev.from, ev.player);
         return;
       }
       case 'blackhole': {
@@ -1442,21 +1704,285 @@ export class ThreeRenderer {
         return;
       }
       case 'effect': {
-        const e = ev.effect;
-        const p = this.cellPos(e.row, e.col);
-        const color = this.powerColor(e.kind);
-        this.syncEffects(e);
-        this.fx.ring(p, color, CELL_SIZE * 0.85, 0.45);
-        this.fx.burst(p.clone().setY(p.y + 0.3), color, 14, 0.6);
-        await wait(0.42);
+        if (ev.effect.kind === 'freeze') await this.animateFreeze(ev.effect);
+        else await this.animateShield(ev.effect);
         return;
       }
     }
   }
 
+  /** Bomb: dropped from above with its fuse lit, lands, swells, and blows. */
+  private async animateBomb(row: number, col: number) {
+    const color = this.powerColor('bomb');
+    const home = this.homeOf(row, col);
+    const bomb = new Group();
+    const shellMat = new MeshStandardMaterial({ color: 0x1b1f25, roughness: 0.32, metalness: 0.65, emissive: new Color(color), emissiveIntensity: 0, transparent: true, opacity: 1 });
+    const shell = new Mesh(new SphereGeometry(0.21, 22, 16), shellMat);
+    const capMat = new MeshStandardMaterial({ color: 0x6a7380, roughness: 0.4, metalness: 0.85, transparent: true, opacity: 1 });
+    const cap = new Mesh(new CylinderGeometry(0.075, 0.08, 0.08, 14), capMat);
+    cap.position.y = 0.21;
+    const fuseMat = new MeshBasicMaterial({ color: 0xd8b37a, transparent: true, opacity: 1 });
+    const fuse = new Mesh(new CylinderGeometry(0.016, 0.016, 0.14, 6), fuseMat);
+    fuse.position.set(0.035, 0.3, 0);
+    fuse.rotation.z = -0.5;
+    bomb.add(shell, cap, fuse);
+    const restY = home.y + 0.22;
+    bomb.position.set(home.x, restY + 3.4, home.z);
+    bomb.rotation.set(0.3, 0, 0.2);
+    const release = this.scratchFx(bomb);
+    const spark = () => this.fx.trail(new Vector3(bomb.position.x + 0.08 * bomb.scale.x, bomb.position.y + 0.37 * bomb.scale.y, bomb.position.z), Math.random() < 0.5 ? 0xffd27a : color, 0.13);
+    // A shadow that tightens as it falls, so the drop reads from straight above.
+    const shadow = this.floorMesh(new CircleGeometry(0.3, 28), color, 0);
+    shadow.position.set(home.x, TILE_HEIGHT + 0.015, home.z);
+    const releaseShadow = this.scratchFx(shadow);
+    gsap.fromTo(shadow.scale, { x: 2.4, y: 2.4 }, { x: 1, y: 1, duration: 0.42, ease: 'power2.in' });
+    gsap.to(shadow.material as MeshBasicMaterial, { opacity: 0.45, duration: 0.42 });
+
+    await new Promise<void>((resolve) => {
+      gsap.timeline({ onComplete: resolve })
+        .to(bomb.position, { y: restY, duration: 0.42, ease: 'power2.in', onUpdate: spark })
+        .to(bomb.rotation, { x: 0, z: 0, y: Math.PI * 1.5, duration: 0.42, ease: 'power1.in' }, 0);
+    });
+    // Landing.
+    this.fx.ring(home, color, CELL_SIZE * 0.8, 0.35);
+    this.fx.burst(home.clone().setY(home.y + 0.05), 0x8a929e, 8, 0.45);
+    punchCamera(this.camera, 0.025);
+    gsap.fromTo(bomb.scale, { x: 1.3, y: 0.7, z: 1.3 }, { x: 1, y: 1, z: 1, duration: 0.3, ease: 'elastic.out(1.1, 0.4)' });
+    await this.pause(0.12);
+    // The fuse burns down; the shell glows and swells.
+    await new Promise<void>((resolve) => {
+      gsap.timeline({ onComplete: resolve })
+        .to(shellMat, { emissiveIntensity: 1.8, duration: 0.42, ease: 'power2.in', onUpdate: () => { spark(); spark(); } })
+        .to(bomb.scale, { x: 1.4, y: 1.4, z: 1.4, duration: 0.42, ease: 'power3.in' }, 0)
+        .to(fuse.scale, { y: 0.15, duration: 0.42, ease: 'none' }, 0);
+    });
+    // Boom.
+    bomb.visible = false;
+    release(0.01);
+    releaseShadow(0.15);
+    const at = home.clone().setY(home.y + 0.3);
+    this.fx.flash(at, color, 3.4);
+    this.fx.flash(at, 0xffd27a, 2);
+    this.fx.burst(at, color, 36, 1.5);
+    this.fx.burst(at, 0xffd27a, 14, 1.1);
+    this.fx.ring(home, 0xffffff, CELL_SIZE * 1.1, 0.35);
+    this.fx.ring(home, color, CELL_SIZE * 2, 0.6);
+    shakeCamera(this.camera, this.baseCameraPos, 0.16);
+  }
+
+  /** Surge: a bolt out of the sky onto the centre of the area. */
+  private async strikeSurge(at: Vector3) {
+    const color = this.powerColor('surge');
+    const top = at.clone().setY(at.y + 5);
+    const ground = at.clone().setY(at.y + 0.1);
+    for (let flick = 0; flick < 3; flick++) {
+      const strike = this.bolt(top, ground, color, 0.32, 14);
+      const release = this.scratchFx(strike);
+      if (flick === 0) {
+        this.fx.flash(ground, color, 2.8);
+        this.fx.ring(at, color, CELL_SIZE * 1.6, 0.5);
+        this.fx.burst(ground, color, 20, 1.1);
+        punchCamera(this.camera, 0.035);
+      }
+      await this.pause(0.06);
+      release(0.08);
+      await this.pause(0.03);
+    }
+    this.fx.ring(at, 0xffffff, CELL_SIZE * 1.1, 0.35);
+  }
+
+  /** Steal: a vortex lifts the cell's orbs, they turn your colour at the top,
+   *  and drop back down yours. */
+  private async animateSteal(row: number, col: number, from: number, to: number) {
+    const color = this.powerColor('steal');
+    const view = this.cells[row][col];
+    const home = this.homeOf(row, col);
+    const fromColor = this.colorOf(from).base;
+    const toColor = this.colorOf(to).base;
+
+    // The vortex: three arcs wound the same way, spinning over the cell.
+    const vortex = new Group();
+    for (let k = 0; k < 3; k++) {
+      const arc = this.floorMesh(new RingGeometry(CELL_SIZE * 0.36, CELL_SIZE * 0.44, 32, 1, 0, Math.PI * 0.8), color, 0);
+      arc.rotation.set(-Math.PI / 2, 0, (k * Math.PI * 2) / 3);
+      vortex.add(arc);
+    }
+    vortex.position.set(home.x, TILE_HEIGHT + 0.03, home.z);
+    // A column of light the orbs are lifted up.
+    const beamMat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, blending: AdditiveBlending });
+    const beam = new Mesh(new CylinderGeometry(0.3, 0.38, 1.6, 24, 1, true), beamMat);
+    beam.position.set(home.x, TILE_HEIGHT + 0.8, home.z);
+    beam.renderOrder = 7;
+    const release = this.scratchFx(vortex, beam);
+    vortex.children.forEach((m) => gsap.to((m as Mesh).material as MeshBasicMaterial, { opacity: 0.95, duration: 0.2 }));
+    gsap.to(beamMat, { opacity: 0.22, duration: 0.25 });
+    gsap.to(vortex.rotation, { y: Math.PI * 5, duration: 1.2, ease: 'power1.inOut' });
+    gsap.fromTo(vortex.scale, { x: 1.8, y: 1.8, z: 1.8 }, { x: 1, y: 1, z: 1, duration: 0.35, ease: 'back.out(1.6)' });
+    this.fx.implode(home.clone().setY(home.y + 0.2), color, 20, 1, 0.38);
+
+    const lifted = home.y + 0.78;
+    this.holdForAnimation(view, 1300);
+    this.track(view, gsap.to(view.orbGroup.position, { y: lifted, duration: 0.36, ease: 'power2.out' }));
+    this.track(view, gsap.to(view.orbGroup.rotation, { y: view.orbGroup.rotation.y + Math.PI * 4, duration: 0.9, ease: 'power1.inOut' }));
+    await this.pause(0.38);
+
+    // At the top the old colour is shaken off and yours takes over.
+    const top = home.clone().setY(lifted + ORB_RADIUS);
+    this.fx.burst(top, fromColor, 18, 0.85);
+    const state = this.renderState[row][col];
+    const engineCell = this.engine.getCell(row, col);
+    state.owner = to;
+    if (engineCell.owner === to) state.orbs = engineCell.orbs;
+    this.drawCell(row, col);
+    view.orbGroup.position.y = lifted;
+    view.haloBoost = 1;
+    this.fx.flash(top, toColor, 1.8);
+    this.fx.flash(top, color, 1.2);
+    await this.pause(0.16);
+
+    // Back down, yours.
+    this.track(view, gsap.to(view.orbGroup.position, { y: home.y, duration: 0.42, ease: 'bounce.out' }));
+    gsap.to(beam.scale, { x: 0.2, z: 0.2, duration: 0.35, ease: 'power2.in' });
+    await this.pause(0.2);
+    this.fx.ring(home, toColor, CELL_SIZE * 0.9, 0.45);
+    this.fx.ring(home, color, CELL_SIZE * 1.3, 0.55);
+    this.fx.burst(home.clone().setY(home.y + ORB_RADIUS), toColor, 14, 0.8);
+    punchCamera(this.camera, 0.02);
+    release(0.3);
+    await this.pause(0.24);
+  }
+
+  /** Freeze: frost runs out across the tile, ice shards spike up, snow falls,
+   *  and the cell locks in a block of ice. */
+  private async animateFreeze(e: CellEffect) {
+    const color = this.powerColor('freeze');
+    const home = this.homeOf(e.row, e.col);
+    this.fx.ring(home, 0xffffff, CELL_SIZE * 1.4, 0.6);
+    this.fx.ring(home, color, CELL_SIZE * 0.9, 0.5);
+    this.fx.flash(home.clone().setY(home.y + 0.3), color, 2);
+    this.fx.snow(home, color, 24, 0.7, 1.5);
+
+    const shards = new Group();
+    const n = 8;
+    for (let k = 0; k < n; k++) {
+      const mat = new MeshBasicMaterial({ color: k % 2 ? 0xd9fbff : color, transparent: true, opacity: 0.85, depthWrite: false });
+      const len = 0.32 + Math.random() * 0.22;
+      const geo = new ConeGeometry(0.055, len, 5);
+      geo.translate(0, len / 2, 0);
+      const shard = new Mesh(geo, mat);
+      const a = (k / n) * Math.PI * 2;
+      shard.position.set(Math.cos(a) * 0.3, 0, Math.sin(a) * 0.3);
+      // Leaning outwards, like frost crystals.
+      shard.rotation.set(Math.sin(a) * 0.55, 0, -Math.cos(a) * 0.55);
+      shard.scale.set(1, 0.01, 1);
+      shard.renderOrder = 10;
+      shards.add(shard);
+      gsap.to(shard.scale, { y: 1, duration: 0.3, delay: k * 0.025, ease: 'back.out(2.4)' });
+    }
+    shards.position.set(home.x, TILE_HEIGHT, home.z);
+    const release = this.scratchFx(shards);
+    await this.pause(0.34);
+    this.syncEffects(e);
+    this.fx.burst(home.clone().setY(home.y + 0.4), 0xd9fbff, 16, 0.6);
+    punchCamera(this.camera, 0.02);
+    gsap.to(shards.scale, { x: 0.6, y: 0.4, z: 0.6, duration: 0.4, ease: 'power2.in' });
+    release(0.4);
+    await this.pause(0.4);
+  }
+
+  /** Shield: hex rings sweep up off the tile and the dome closes over it. */
+  private async animateShield(e: CellEffect) {
+    const color = this.powerColor('shield');
+    const home = this.homeOf(e.row, e.col);
+    const rings = new Group();
+    for (let k = 0; k < 3; k++) {
+      const hex = this.floorMesh(new RingGeometry(CELL_SIZE * 0.38, CELL_SIZE * 0.46, 6), color, 0);
+      hex.rotation.z = Math.PI / 6;
+      rings.add(hex);
+      gsap.timeline({ delay: k * 0.12 })
+        .to(hex.material as MeshBasicMaterial, { opacity: 0.95, duration: 0.08 })
+        .fromTo(hex.position, { y: 0 }, { y: 0.62, duration: 0.5, ease: 'power2.out' }, 0)
+        .fromTo(hex.scale, { x: 1.35, y: 1.35, z: 1 }, { x: 0.85, y: 0.85, z: 1, duration: 0.5, ease: 'power2.out' }, 0)
+        .to(hex.material as MeshBasicMaterial, { opacity: 0, duration: 0.25 }, 0.3);
+    }
+    rings.position.set(home.x, TILE_HEIGHT + 0.02, home.z);
+    const release = this.scratchFx(rings);
+    this.fx.rise(home.clone().setY(home.y + 0.02), color, 18, 0.36, 2);
+    this.fx.flash(home.clone().setY(home.y + 0.3), color, 1.6);
+    await this.pause(0.18);
+    this.syncEffects(e);
+    await this.pause(0.3);
+    // The field settles with a ripple.
+    this.fx.ring(home, color, CELL_SIZE * 0.95, 0.45);
+    this.fx.ring(home, 0xffffff, CELL_SIZE * 0.6, 0.35);
+    await this.pause(0.12);
+    release(0.2);
+    this.fx.ring(home, color, CELL_SIZE * 1.25, 0.5);
+    await this.pause(0.2);
+  }
+
+  /** Time Warp: a clock face opens over the board, its hands spin backwards,
+   *  and it shatters. The skipped player's turn is the one it took. */
+  private async animateTimeWarp() {
+    const color = this.powerColor('timewarp');
+    const centre = new Vector3(0, TILE_HEIGHT + 0.06, 0);
+    const R = Math.max(1.2, Math.min(this.engine.rows, this.engine.cols) * 0.36) * CELL_SIZE;
+    const face = new Group();
+    const add = (geo: BufferGeometry, c: number, o: number) => {
+      const m = new Mesh(geo, new MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false, side: DoubleSide, forceSinglePass: true, blending: AdditiveBlending }));
+      m.renderOrder = 9;
+      face.add(m);
+      return m;
+    };
+    add(new CircleGeometry(R * 0.94, 64), color, 0.1);
+    add(new RingGeometry(R * 0.94, R, 72), color, 0.95);
+    add(new RingGeometry(R * 0.74, R * 0.76, 72), color, 0.35);
+    for (let k = 0; k < 12; k++) {
+      const big = k % 3 === 0;
+      const geo = new PlaneGeometry(big ? 0.07 : 0.04, R * (big ? 0.16 : 0.1));
+      geo.translate(0, R * (big ? 0.82 : 0.85), 0);
+      const tick = add(geo, big ? 0xffffff : color, 0.9);
+      tick.rotation.z = (k / 12) * Math.PI * 2;
+    }
+    const hourGeo = new PlaneGeometry(0.09, R * 0.5);
+    hourGeo.translate(0, R * 0.25, 0);
+    const minuteGeo = new PlaneGeometry(0.06, R * 0.72);
+    minuteGeo.translate(0, R * 0.36, 0);
+    const hour = add(hourGeo, 0xffffff, 0.95);
+    const minute = add(minuteGeo, color, 1);
+    add(new CircleGeometry(0.08, 20), 0xffffff, 1);
+    face.rotation.x = -Math.PI / 2;
+    face.position.copy(centre);
+    face.scale.setScalar(0.01);
+    const release = this.scratchFx(face);
+
+    gsap.to(face.scale, { x: 1, y: 1, z: 1, duration: 0.32, ease: 'back.out(1.8)' });
+    this.fx.flash(centre.clone().setY(1), color, 3);
+    this.fx.ring(centre, color, R * 1.2, 0.5);
+    // Backwards: minute hand four turns, hour hand one, speeding up.
+    gsap.to(minute.rotation, { z: Math.PI * 8, duration: 1, ease: 'power2.in' });
+    gsap.to(hour.rotation, { z: Math.PI * 2, duration: 1, ease: 'power2.in' });
+    gsap.to(face.rotation, { z: Math.PI * 0.5, duration: 1.1, ease: 'power1.in' });
+    this.fx.implode(centre.clone().setY(centre.y + 0.1), color, 36, R * 1.15, 0.9);
+    await this.pause(1);
+
+    // Shatter.
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      this.fx.burst(new Vector3(Math.sin(a) * R * 0.9, centre.y + 0.1, Math.cos(a) * R * 0.9), k % 3 === 0 ? 0xffffff : color, 6, 0.9);
+    }
+    this.fx.flash(centre.clone().setY(0.8), color, 4);
+    this.fx.ring(centre, color, R * 1.7, 0.6);
+    this.fx.ring(centre, 0xffffff, R * 1.1, 0.4);
+    shakeCamera(this.camera, this.baseCameraPos, 0.1);
+    gsap.to(face.scale, { x: 1.35, y: 1.35, z: 1.35, duration: 0.3, ease: 'power2.out' });
+    release(0.3);
+    await this.pause(0.3);
+  }
+
   /** A ring of the power's colour collapsing onto a cell, and a strike of light. */
   private async chargeIn(p: Vector3, color: number) {
-    const mat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: DoubleSide, blending: AdditiveBlending });
+    const mat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: DoubleSide, forceSinglePass: true, blending: AdditiveBlending });
     const ring = new Mesh(this.markGeo, mat);
     ring.rotation.set(-Math.PI / 2, 0, Math.PI / 4);
     ring.position.set(p.x, TILE_HEIGHT + 0.02, p.z);
@@ -1491,86 +2017,134 @@ export class ThreeRenderer {
     });
   }
 
-  /** Every orb in the area is pulled into a dark core and gone. */
+  /**
+   * Black hole: a real-looking one, facing the camera. A black event horizon,
+   * an accretion disk of hot gas spinning round it (white at the inner edge,
+   * cooling to orange and red, brighter on the side coming towards you), and
+   * the disk's far side bent up over and under the horizon by its gravity,
+   * with a thin photon ring. Orbs spiral in and are gone, and it collapses
+   * with a shockwave.
+   */
   private async animateBlackHole(cells: { row: number; col: number }[]) {
     const color = this.powerColor('blackhole');
     const sum = cells.reduce((a, c) => a.add(this.homeOf(c.row, c.col)), new Vector3());
     const centre = sum.multiplyScalar(1 / Math.max(1, cells.length));
-    const coreMat = new MeshBasicMaterial({ map: haloTexture(), color: 0x000000, transparent: true, opacity: 0, depthWrite: false });
-    const core = new Mesh(this.markFillGeo, coreMat);
-    core.rotation.x = -Math.PI / 2;
-    core.position.set(centre.x, TILE_HEIGHT + 0.05, centre.z);
-    core.renderOrder = 7;
-    core.scale.set(0.2, 0.2, 1);
-    // A violet glow under the dark core, so the hole reads on a dark board.
-    const glowMat = new MeshBasicMaterial({ map: haloTexture(), color, transparent: true, opacity: 0, depthWrite: false, blending: AdditiveBlending });
-    const glow = new Mesh(this.markFillGeo, glowMat);
-    glow.rotation.x = -Math.PI / 2;
-    glow.position.set(centre.x, TILE_HEIGHT + 0.04, centre.z);
-    glow.renderOrder = 6;
-    glow.scale.set(4.6, 4.6, 1);
-    // Two arcs wound the same way: a vortex rather than a ring.
-    const swirlMat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: DoubleSide, blending: AdditiveBlending });
-    const arcGeo = new RingGeometry(CELL_SIZE * 0.42, CELL_SIZE * 0.5, 40, 1, 0, Math.PI * 0.9);
-    const swirl = new Group();
-    for (let k = 0; k < 3; k++) {
-      const arc = new Mesh(arcGeo, swirlMat);
-      arc.rotation.z = (k * Math.PI * 2) / 3;
-      arc.scale.setScalar(1 - k * 0.18);
-      arc.renderOrder = 8;
-      swirl.add(arc);
-    }
-    swirl.rotation.x = -Math.PI / 2;
-    swirl.position.set(centre.x, TILE_HEIGHT + 0.06, centre.z);
-    this.fxGroup.add(glow, core, swirl);
-    gsap.to(glowMat, { opacity: 0.9, duration: 0.25 });
-    gsap.to(coreMat, { opacity: 0.92, duration: 0.25 });
-    gsap.to(core.scale, { x: 3.4, y: 3.4, duration: 0.35, ease: 'back.out(1.6)' });
-    gsap.to(swirlMat, { opacity: 1, duration: 0.2 });
-    gsap.fromTo(swirl.scale, { x: 3.2, y: 3.2 }, { x: 0.4, y: 0.4, duration: 0.85, ease: 'power2.in' });
-    gsap.to(swirl.rotation, { z: -Math.PI * 6, duration: 0.85, ease: 'power1.in' });
-    shakeCamera(this.camera, this.baseCameraPos, 0.1);
+    const H = CELL_SIZE * 0.38; // horizon radius
+    const at = centre.clone().setY(TILE_HEIGHT + 0.55);
 
-    await new Promise<void>((resolve) => gsap.delayedCall(0.2, resolve));
+    // Space darkened round the hole.
+    const shadeMat = new MeshBasicMaterial({ map: haloTexture(), color: 0x000000, transparent: true, opacity: 0, depthWrite: false });
+    const shade = new Mesh(this.markFillGeo, shadeMat);
+    shade.rotation.x = -Math.PI / 2;
+    shade.position.set(centre.x, TILE_HEIGHT + 0.03, centre.z);
+    shade.scale.set(4.4, 4.4, 1);
+    shade.renderOrder = 6;
+
+    const hole = new Group();
+    hole.position.copy(at);
+    hole.quaternion.copy(this.camera.quaternion);
+    const circle = new CircleGeometry(CELL_SIZE * 1.75, 128);
+    const lensMat = diskMaterial(1, 0, H * 1.0, H * 2.4);
+    const farMat = diskMaterial(0, 1, H * 1.3, CELL_SIZE * 1.75);
+    const nearMat = diskMaterial(0, -1, H * 1.3, CELL_SIZE * 1.75);
+    const horizonMat = new MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthWrite: false, depthTest: false });
+    const lens = new Mesh(circle, lensMat);
+    lens.renderOrder = 19;
+    const tilt = -(Math.PI / 2 - 0.5);
+    const far = new Mesh(circle, farMat);
+    far.rotation.x = tilt;
+    far.renderOrder = 20;
+    const horizonGeo = new CircleGeometry(H, 64);
+    const horizon = new Mesh(horizonGeo, horizonMat);
+    horizon.renderOrder = 21;
+    const near = new Mesh(circle, nearMat);
+    near.rotation.x = tilt;
+    near.renderOrder = 22;
+    hole.add(lens, far, horizon, near);
+    hole.scale.setScalar(0.01);
+    this.fxGroup.add(shade, hole);
+    const shaders = [lensMat, farMat, nearMat];
+    const t0 = performance.now();
+    const spin = () => {
+      const t = (performance.now() - t0) / 1000;
+      for (const m of shaders) m.uniforms.uTime.value = t;
+    };
+    gsap.ticker.add(spin);
+    const fade = { v: 0 };
+    const applyFade = () => {
+      for (const m of shaders) m.uniforms.uOpacity.value = fade.v;
+      horizonMat.opacity = Math.min(1, fade.v * 1.2);
+      shadeMat.opacity = fade.v * 0.75;
+    };
+
+    gsap.to(fade, { v: 1, duration: 0.3, onUpdate: applyFade });
+    gsap.to(hole.scale, { x: 1, y: 1, z: 1, duration: 0.45, ease: 'back.out(1.5)' });
+    shakeCamera(this.camera, this.baseCameraPos, 0.08);
+    this.fx.implode(at, 0xffb060, 36, CELL_SIZE * 2.2, 0.7);
+    gsap.delayedCall(0.3, () => this.fx.implode(at, color, 24, CELL_SIZE * 1.6, 0.5));
+    await this.pause(0.3);
+
+    // Orbs spiral in along the disk, faster as they fall.
     for (const c of cells) {
       const view = this.cells[c.row][c.col];
       if (this.renderState[c.row][c.col].orbs <= 0) continue;
       const home = this.homeOf(c.row, c.col);
+      const off = home.clone().sub(centre);
+      const r0 = Math.max(0.3, Math.hypot(off.x, off.z));
+      const a0 = Math.atan2(off.z, off.x);
       view.orbGroup.userData.exploding = true;
-      this.holdForAnimation(view, 700);
-      gsap.to(view.orbGroup.position, { x: centre.x, z: centre.z, y: TILE_HEIGHT + 0.1, duration: 0.5, ease: 'power3.in' });
-      gsap.to(view.orbGroup.scale, { x: 0.05, y: 0.05, z: 0.05, duration: 0.5, ease: 'power3.in', onComplete: () => {
-        view.orbGroup.position.copy(home);
-      } });
-      gsap.to(view.orbGroup.rotation, { y: Math.PI * 3, duration: 0.5, ease: 'power2.in' });
+      this.holdForAnimation(view, 1100);
+      const k = { t: 0 };
+      this.track(view, gsap.to(k, {
+        t: 1,
+        duration: 0.75 + Math.random() * 0.15,
+        ease: 'power2.in',
+        onUpdate: () => {
+          const rr = r0 * Math.pow(1 - k.t, 1.4);
+          const a = a0 + k.t * Math.PI * 2.4;
+          view.orbGroup.position.set(centre.x + Math.cos(a) * rr, home.y + (at.y - home.y) * k.t, centre.z + Math.sin(a) * rr);
+          const sc = Math.max(0.03, 1 - k.t * 0.97);
+          view.orbGroup.scale.set(sc * (1 + k.t * 1.5), sc, sc);
+        },
+        onComplete: () => {
+          view.orbGroup.position.copy(home);
+        },
+      }));
     }
-    await new Promise<void>((resolve) => gsap.delayedCall(0.55, resolve));
+    await this.pause(0.95);
     for (const c of cells) {
       const view = this.cells[c.row][c.col];
-      gsap.killTweensOf(view.orbGroup.position);
-      gsap.killTweensOf(view.orbGroup.scale);
-      gsap.killTweensOf(view.orbGroup.rotation);
+      this.stopTweens(view, view.orbGroup.position, view.orbGroup.scale, view.orbGroup.rotation);
       view.orbGroup.position.copy(this.homeOf(c.row, c.col));
+      view.orbGroup.scale.set(1, 1, 1);
       this.renderState[c.row][c.col] = { owner: null, orbs: 0 };
       this.drawCell(c.row, c.col);
       view.haloBoost = 0;
     }
-    this.fx.flash(centre.clone().setY(0.5), color, 2.6);
-    this.fx.ring(centre, color, CELL_SIZE * 2, 0.5);
-    punchCamera(this.camera, 0.04);
-    gsap.to([coreMat, swirlMat, glowMat], {
-      opacity: 0,
-      duration: 0.35,
+    // It flares as it feeds, then collapses and lets go a shockwave.
+    gsap.to(hole.scale, { x: 1.15, y: 1.15, z: 1.15, duration: 0.15, ease: 'power2.out' });
+    await this.pause(0.15);
+    gsap.to(hole.scale, { x: 0.02, y: 0.02, z: 0.02, duration: 0.3, ease: 'power3.in' });
+    await this.pause(0.27);
+    this.fx.flash(at, 0xffffff, 3.2);
+    this.fx.flash(at, color, 2.4);
+    this.fx.ring(centre, 0xffc080, CELL_SIZE * 2.6, 0.55);
+    this.fx.ring(centre, color, CELL_SIZE * 1.8, 0.45);
+    this.fx.burst(at, 0xffd9a0, 22, 1.2);
+    punchCamera(this.camera, 0.05);
+    gsap.to(fade, {
+      v: 0,
+      duration: 0.25,
+      onUpdate: applyFade,
       onComplete: () => {
-        this.fxGroup.remove(core, swirl, glow);
-        coreMat.dispose();
-        swirlMat.dispose();
-        glowMat.dispose();
-        arcGeo.dispose();
+        gsap.ticker.remove(spin);
+        this.fxGroup.remove(shade, hole);
+        [...shaders, horizonMat, shadeMat].forEach((m) => m.dispose());
+        circle.dispose();
+        horizonGeo.dispose();
       },
     });
-    gsap.to(core.scale, { x: 0.1, y: 0.1, duration: 0.35, ease: 'power2.in' });
-    await new Promise<void>((resolve) => gsap.delayedCall(0.2, resolve));
+    await this.pause(0.2);
   }
 
   /**
@@ -1585,6 +2159,11 @@ export class ThreeRenderer {
     for (const [key, v] of this.effectViews) {
       if (want.has(key)) continue;
       this.effectViews.delete(key);
+      if (v.kind === 'freeze') {
+        // Thawed: the orbs get their colour back and start moving again.
+        const [, rs, cs] = key.split(':');
+        this.drawCell(Number(rs), Number(cs));
+      }
       const mats = v.mats;
       gsap.to(v.group.scale, { x: 1.25, y: 0.01, z: 1.25, duration: 0.3, ease: 'power2.in', onComplete: () => {
         this.boardGroup.remove(v.group);
@@ -1599,43 +2178,61 @@ export class ThreeRenderer {
       const p = this.homeOf(r, c);
       const group = new Group();
       group.position.set(p.x, TILE_HEIGHT, p.z);
-      const mats: (MeshBasicMaterial | LineBasicMaterial)[] = [];
+      const mats: Material[] = [];
+      const add = (m: Mesh, order: number, name = '') => {
+        m.renderOrder = order;
+        if (name) m.name = name;
+        group.add(m);
+        return m;
+      };
       if (kind === 'freeze') {
-        const ice = new MeshBasicMaterial({ color: 0x4fc8ff, transparent: true, opacity: 0.36, depthWrite: false });
-        const edge = new LineBasicMaterial({ color: 0xa8ecff, transparent: true, opacity: 0.9 });
-        const block = new Mesh(this.iceGeo, ice);
-        block.position.y = 0.31;
-        block.renderOrder = 9;
-        const lines = new LineSegments(this.iceEdges, edge);
-        lines.position.y = 0.31;
-        lines.renderOrder = 10;
-        group.add(block, lines);
-        mats.push(ice, edge);
+        const tex = frostTexture();
+        // Frosted glass: the inside faces first, dimmer, for thickness, then
+        // the outside with the frost on it, lit from within so it reads on a
+        // dark board.
+        const back = new MeshStandardMaterial({ map: tex, color: 0x9fdcff, transparent: true, opacity: 0.45, roughness: 0.25, metalness: 0, side: BackSide, depthWrite: false, emissive: new Color(0x2a7fb8), emissiveMap: tex, emissiveIntensity: 0.35 });
+        const front = new MeshStandardMaterial({ map: tex, color: 0xd6f1ff, transparent: true, opacity: 0.9, roughness: 0.3, metalness: 0.05, depthWrite: false, emissive: new Color(0x5cc8ff), emissiveMap: tex, emissiveIntensity: 0.6 });
+        add(new Mesh(this.iceBlockGeo, back), 9).position.y = 0.32;
+        add(new Mesh(this.iceBlockGeo, front), 10, 'ice').position.y = 0.32;
+        mats.push(back, front);
       } else {
-        // Kept faint: the orbs underneath must stay readable through it.
-        const dome = new MeshBasicMaterial({ color: 0x2fd46a, transparent: true, opacity: 0.16, depthWrite: false, side: DoubleSide });
-        const wire = new MeshBasicMaterial({ color: 0x5df08a, transparent: true, opacity: 0.45, wireframe: true, depthWrite: false });
-        const shell = new Mesh(this.domeGeo, dome);
-        const mesh = new Mesh(this.domeWireGeo, wire);
-        shell.renderOrder = 9;
-        mesh.renderOrder = 10;
-        mesh.name = 'spin';
-        group.add(shell, mesh);
-        mats.push(dome, wire);
+        const field = shieldMaterial(0x46f08a);
+        const rim = new MeshBasicMaterial({ color: 0x5df08a, transparent: true, opacity: 0.5, depthWrite: false, side: DoubleSide, forceSinglePass: true, blending: AdditiveBlending });
+        const tile = new MeshBasicMaterial({ color: 0x8dffb0, transparent: true, opacity: 0.7, depthWrite: false, side: DoubleSide, forceSinglePass: true });
+        add(new Mesh(this.shieldDomeGeo, field), 10, 'field');
+        const r1 = add(new Mesh(this.rimGeo, rim), 8, 'rim');
+        r1.rotation.x = -Math.PI / 2;
+        r1.position.y = 0.012;
+        const r2 = add(new Mesh(this.hexRingGeo, tile), 8, 'ring');
+        r2.rotation.x = -Math.PI / 2;
+        r2.position.y = 0.016;
+        mats.push(field, rim, tile);
       }
       this.boardGroup.add(group);
-      this.effectViews.set(key, { group, kind: kind as CellEffect['kind'], mats });
+      const view = { group, kind: kind as CellEffect['kind'], mats, phase: (r * 7 + c * 3) % 10 };
+      this.effectViews.set(key, view);
+      if (kind === 'freeze') this.freezeOrbs(r, c);
       group.scale.set(0.01, 0.01, 0.01);
       gsap.to(group.scale, { x: 1, y: 1, z: 1, duration: 0.45, ease: 'back.out(2.2)' });
     }
-    this.markBusy(500);
+  }
+
+  /** The orbs in a cell freeze: redrawn in ice where they stand, with a
+   *  quick shudder as they lock. */
+  private freezeOrbs(r: number, c: number) {
+    const view = this.cells[r]?.[c];
+    if (!view) return;
+    this.drawCell(r, c);
+    this.holdForAnimation(view, 360);
+    view.orbGroup.position.y = TILE_HEIGHT;
+    this.track(view, gsap.fromTo(view.orbGroup.scale, { x: 1.12, y: 0.9, z: 1.12 }, { x: 1, y: 1, z: 1, duration: 0.34, ease: 'elastic.out(1.4, 0.35)' }));
   }
 
   /** Lights a set of cells in one colour; null or [] clears the set. */
-  setMarks(name: 'targets' | 'preview', cells: { row: number; col: number }[] | null, color = 0xffffff) {
+  setMarks(name: 'targets' | 'preview' | 'goal', cells: { row: number; col: number }[] | null, color = 0xffffff) {
     let set = this.markSets.get(name);
     if (!set) {
-      const mat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: DoubleSide, blending: AdditiveBlending });
+      const mat = new MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: DoubleSide, forceSinglePass: true, blending: AdditiveBlending });
       set = { meshes: [], mat };
       this.markSets.set(name, set);
     }
@@ -1655,8 +2252,10 @@ export class ThreeRenderer {
       set.meshes.push(mesh);
     }
     set.mat.opacity = fill ? 0.5 : 0.95;
-    gsap.to(set.mat, { opacity: fill ? 0.22 : 0.35, duration: 0.6, ease: 'sine.inOut', yoyo: true, repeat: -1 });
-    this.markBusy(400);
+    // Mission marks (Daily cores and zones) stay put and breathe slowly; they
+    // are part of the board, not a prompt.
+    if (name === 'goal') gsap.to(set.mat, { opacity: 0.55, duration: 1.4, ease: 'sine.inOut', yoyo: true, repeat: -1 });
+    else gsap.to(set.mat, { opacity: fill ? 0.22 : 0.35, duration: 0.6, ease: 'sine.inOut', yoyo: true, repeat: -1 });
   }
 
   /** An orb dropped in from above: falls, squashes on impact, and springs
@@ -1671,8 +2270,7 @@ export class ThreeRenderer {
 
     const view = this.cells[row][col];
     view.orbGroup.userData.exploding = false;
-    gsap.killTweensOf(view.orbGroup.position);
-    gsap.killTweensOf(view.orbGroup.scale);
+    this.stopTweens(view, view.orbGroup.position, view.orbGroup.scale);
     view.orbGroup.scale.set(0.8, 1.25, 0.8);
     view.orbGroup.position.y = TILE_HEIGHT + 0.7;
     this.holdForAnimation(view, 720);
@@ -1693,6 +2291,7 @@ export class ThreeRenderer {
         .to(view.orbGroup.scale, { x: 1.32, y: 0.62, z: 1.32, duration: 0.07, ease: 'power2.out' }, '<')
         .to(view.orbGroup.position, { y: TILE_HEIGHT, duration: 0.24, ease: 'back.out(3)' })
         .to(view.orbGroup.scale, { x: 1, y: 1, z: 1, duration: 0.42, ease: 'elastic.out(1.1, 0.4)' }, '<');
+      this.track(view, tl);
     });
   }
 
@@ -1742,8 +2341,7 @@ export class ThreeRenderer {
       // `exploding` keeps the idle motion off this cell until drawCell rebuilds
       // it; any landing still playing here is cut short.
       view.orbGroup.userData.exploding = true;
-      gsap.killTweensOf(view.orbGroup.position);
-      gsap.killTweensOf(view.orbGroup.scale);
+      this.stopTweens(view, view.orbGroup.position, view.orbGroup.scale);
       view.orbGroup.position.y = TILE_HEIGHT;
       view.orbGroup.scale.set(1, 1, 1);
       view.orbGroup.rotation.set(0, 0, 0);
@@ -1793,10 +2391,10 @@ export class ThreeRenderer {
         this.drawCell(target.row, target.col);
         const view = this.cells[target.row][target.col];
         const p = this.cellPos(target.row, target.col);
-        gsap.killTweensOf(view.orbGroup.scale);
+        this.stopTweens(view, view.orbGroup.scale);
         view.orbGroup.scale.set(1.35, 0.7, 1.35);
         this.holdForAnimation(view, settle * 1000 + 30);
-        gsap.to(view.orbGroup.scale, { x: 1, y: 1, z: 1, duration: settle, ease: 'elastic.out(1.2, 0.45)' });
+        this.track(view, gsap.to(view.orbGroup.scale, { x: 1, y: 1, z: 1, duration: settle, ease: 'elastic.out(1.2, 0.45)' }));
         if (captured) {
           capturedCount++;
           view.haloBoost = 1;
@@ -1819,7 +2417,6 @@ export class ThreeRenderer {
   /** A celebratory flare on every cell the winner holds, rippling outward
    *  from the cell that ended it. Purely visual. */
   celebrate(playerId: number, from?: { row: number; col: number }) {
-    this.markBusy(4000);
     const theme = this.colorOf(playerId);
     const origin = from ?? { row: (this.engine.rows - 1) / 2, col: (this.engine.cols - 1) / 2 };
     for (let r = 0; r < this.engine.rows; r++) {
@@ -1849,6 +2446,12 @@ export class ThreeRenderer {
    * pulls back to show all of it and the orbs heat from the winner's colour to
    * white. Visual only; the engine is untouched.
    *
+   * It starts where the winning reaction stopped (`from`): the cells it left
+   * over critical mass go first, as the reaction's next wave, and the drops
+   * land round that cell before spreading out over the board, so the takeover
+   * reads as the winning reaction carrying on rather than a new one starting
+   * somewhere at random.
+   *
    * Resolves at the peak. `onWhite` fires a little before that, for the
    * screen's white-out; `onWave` for every wave of blasts and `onDrop` for
    * every batch of drops, for sound.
@@ -1856,6 +2459,7 @@ export class ThreeRenderer {
   finale(
     playerId: number,
     o: {
+      from?: { row: number; col: number };
       onWave?: (wave: number, cells: number, heat: number) => void;
       onDrop?: (count: number, heat: number) => void;
       onOverload?: (seconds: number) => void;
@@ -1872,7 +2476,6 @@ export class ThreeRenderer {
     const end = 3.6; // seconds of the board reacting before it is white
     const tl = gsap.timeline();
     this.finaleTl = tl;
-    this.markBusy((end + 1.5) * 1000);
 
     const orbMat = this.getOrbMaterial(playerId);
     const tileMat = this.getTileMaterial(playerId);
@@ -1902,14 +2505,16 @@ export class ThreeRenderer {
       }
     };
 
-    // The camera: a small punch in on the win, then a slow pull back.
+    // The camera: a gentle push in on the win, then a slow pull back. A quick
+    // punch here landed on the same frames as the winning capture and read
+    // as a jolt.
     const cam = { z: 1 };
     const zoom = () => {
       this.camera.zoom = cam.z;
       this.camera.updateProjectionMatrix();
     };
-    tl.to(cam, { z: 1.06, duration: 0.25, ease: 'power2.out', onUpdate: zoom }, 0);
-    tl.to(cam, { z: 0.8, duration: end - 0.25, ease: 'sine.inOut', onUpdate: zoom }, 0.25);
+    tl.to(cam, { z: 1.04, duration: 0.5, ease: 'sine.out', onUpdate: zoom }, 0);
+    tl.to(cam, { z: 0.8, duration: end - 0.5, ease: 'sine.inOut', onUpdate: zoom }, 0.5);
 
     // The heat: colour slowly burning off to white as the reaction runs on.
     const base = new Color(theme.base);
@@ -1950,8 +2555,17 @@ export class ThreeRenderer {
     const at = new Map(sim.map((x) => [x.r * cols + x.c, x]));
     const blowing = new Set<number>(); // cells whose orbs are still in the air
     const sleep = (s: number) => new Promise<void>((res) => setTimeout(res, s * 1000));
+    // Distance of every cell from where the winning reaction stopped. The
+    // circle the drops land in starts round that cell and widens until it
+    // covers the board two thirds of the way in.
+    const origin = o.from ?? { row: (rows - 1) / 2, col: (cols - 1) / 2 };
+    const dist = sim.map((x) => Math.hypot(x.r - origin.row, x.c - origin.col));
+    const far = Math.max(1.5, ...dist);
     const startAt = performance.now();
     void (async () => {
+      // The winning capture's own landing plays out first: its squash and
+      // flare are the payoff of the move, and the first beat would cut them.
+      await sleep(0.3);
       for (let wave = 0; ; wave++) {
         const t = (performance.now() - startAt) / 1000;
         if (run !== this.finaleRun || t >= end) return;
@@ -1977,11 +2591,14 @@ export class ThreeRenderer {
             for (const ev of batch) blowing.delete(ev.row * cols + ev.col);
           });
         }
-        // More orbs dropping in, more of them every beat.
-        const drops = Math.max(1, Math.round(cells.length * (0.14 + 0.16 * k)));
+        // More orbs dropping in, more of them every beat, inside the circle.
+        const reach = 1.5 + (far - 1.5) * Math.min(1, k / 0.65);
+        const near: number[] = [];
+        for (let i = 0; i < sim.length; i++) if (dist[i] <= reach) near.push(i);
+        const drops = Math.max(1, Math.round(near.length * (0.14 + 0.16 * k)));
         let dropped = 0;
         for (let i = 0; i < drops; i++) {
-          const x = sim[Math.floor(Math.random() * sim.length)];
+          const x = sim[near[Math.floor(Math.random() * near.length)]];
           if (!x || blowing.has(x.r * cols + x.c)) continue;
           x.orbs += 1;
           this.finaleDrop(x.r, x.c, playerId, now.getHex());
@@ -2012,13 +2629,12 @@ export class ThreeRenderer {
     this.drawCell(r, c);
     const view = this.cells[r][c];
     const p = this.cellPos(r, c);
-    gsap.killTweensOf(view.orbGroup.position);
-    gsap.killTweensOf(view.orbGroup.scale);
+    this.stopTweens(view, view.orbGroup.position, view.orbGroup.scale);
     view.orbGroup.position.y = TILE_HEIGHT + 0.6;
     view.orbGroup.scale.set(0.85, 1.2, 0.85);
     this.holdForAnimation(view, 360);
-    gsap
-      .timeline()
+    const tl = gsap.timeline();
+    tl
       .to(view.orbGroup.position, { y: TILE_HEIGHT, duration: 0.1, ease: 'power2.in' })
       .add(() => {
         this.fx.ring(p, color, CELL_SIZE * 0.5, 0.3);
@@ -2026,6 +2642,7 @@ export class ThreeRenderer {
       })
       .to(view.orbGroup.scale, { x: 1.25, y: 0.7, z: 1.25, duration: 0.06, ease: 'power2.out' }, '<')
       .to(view.orbGroup.scale, { x: 1, y: 1, z: 1, duration: 0.26, ease: 'elastic.out(1.1, 0.4)' });
+    this.track(view, tl);
   }
 
   /** Stops the takeover and puts the board's colours back. */
@@ -2059,10 +2676,15 @@ export class ThreeRenderer {
     }
     this.substrateParts.length = 0;
     this.fx?.dispose();
+    this.batcher?.dispose();
+    this.orbShadowGeo?.dispose();
     for (const row of this.cells) for (const v of row) v.haloMat.dispose();
     this.haloGeo.dispose();
     this.lastMoveGeo.dispose();
     this.lastMoveMat.dispose();
+    gsap.killTweensOf(this.lastMoveGlowMat);
+    this.lastMoveGlowGeo.dispose();
+    this.lastMoveGlowMat.dispose();
     if (this.hint) gsap.killTweensOf([this.hintMat, this.hint.scale]);
     this.hintGeo?.dispose();
     this.hintMat.dispose();
@@ -2077,10 +2699,13 @@ export class ThreeRenderer {
     this.iceEdges.dispose();
     this.domeGeo.dispose();
     this.domeWireGeo.dispose();
+    for (const g of [this.iceBlockGeo, this.shieldDomeGeo, this.rimGeo, this.hexRingGeo]) g.dispose();
     this.markGeo.dispose();
     this.markFillGeo.dispose();
     for (const m of this.orbMatCache.values()) m.dispose();
     this.orbMatCache.clear();
+    for (const m of this.frozenOrbMatCache.values()) m.dispose();
+    this.frozenOrbMatCache.clear();
     this.orbGeo.dispose();
     this.criticalRingGeo.dispose();
     for (const mat of this.ringMatCache.values()) mat.dispose();

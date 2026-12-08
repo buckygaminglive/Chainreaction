@@ -45,8 +45,8 @@ export const GAME_MODES: Record<GameModeKey, GameMode> = {
   blitz: {
     key: 'blitz',
     name: 'Blitz',
-    blurb: 'Ten seconds per turn. Run the clock out and the system moves for you.',
-    turnSeconds: 10,
+    blurb: 'Five seconds per turn. Run the clock out and the system moves for you.',
+    turnSeconds: 5,
     teams: false,
     seriesLength: 1,
     solo: false,
@@ -67,7 +67,6 @@ export const GAME_MODES: Record<GameModeKey, GameMode> = {
     fixedPlayers: null,
     online: true,
     powers: true,
-    fun: true,
   },
   power: {
     key: 'power',

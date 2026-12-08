@@ -1,6 +1,10 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "chain-reaction-relay",
+  // The live relay (chain-reaction-relay.buckycosmo.workers.dev) lives on this
+  // account. Pinned so a deploy from any other Cloudflare login fails instead
+  // of quietly updating an old copy the app never talks to.
+  "account_id": "19e914069fc16406b9e4e3b694ecf0ee",
   "main": "server/index.ts",
   "compatibility_date": "2025-01-01",
 

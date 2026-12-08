@@ -1,13 +1,17 @@
 import {
   AdditiveBlending,
   CanvasTexture,
+  Camera,
   Color,
   DoubleSide,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
   type Material,
   Object3D,
   OrthographicCamera,
+  PlaneGeometry,
+  Quaternion,
   RingGeometry,
   SphereGeometry,
   Sprite,
@@ -16,6 +20,7 @@ import {
 } from 'three';
 import gsap from 'gsap';
 import { emojiTexture } from './emojiTexture';
+import { GrowingInstances, withInstanceAlpha } from './batch';
 
 let dotTex: CanvasTexture | null = null;
 /** Soft round dot, shared by every spark, flash and halo. */
@@ -96,6 +101,12 @@ const FLOOR_Y = 0.15;
  * Sparks are real (if tiny) physics: launched with a velocity, pulled down by
  * gravity, and they bounce and skid when they hit the board instead of
  * fading out in mid-air on a fixed curve.
+ *
+ * Drawn as two instanced meshes (every spark in one call, every shockwave in
+ * another) by `sync`, once a frame before the render. The sprites and ring
+ * meshes below only carry each effect's position, size, colour and opacity;
+ * they are never added to the scene. A sprite each was a draw call each, and
+ * a big wave keeps a couple of hundred alive at once.
  */
 export class Fx {
   private group: Object3D;
@@ -104,13 +115,29 @@ export class Fx {
   private rings: Ring[] = [];
   private liveRings: Ring[] = [];
   private ringGeo = new RingGeometry(0.82, 1, 48);
+  private quadGeo = new PlaneGeometry(1, 1);
+  private sparkMat: MeshBasicMaterial;
+  private ringMat: MeshBasicMaterial;
+  private sparkSet: GrowingInstances;
+  private ringSet: GrowingInstances;
   private scratch = new Color();
+  private m4 = new Matrix4();
+  private qCam = new Quaternion();
+  private qParent = new Quaternion();
   /** Spark budget, scaled with the render tier. */
   private density = 1;
 
   constructor(group: Object3D, maxParticles = 260, maxRings = 28) {
     this.group = group;
     const tex = particleTexture();
+    this.sparkMat = withInstanceAlpha(
+      new MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: AdditiveBlending })
+    );
+    this.ringMat = withInstanceAlpha(
+      new MeshBasicMaterial({ transparent: true, side: DoubleSide, forceSinglePass: true, depthWrite: false, blending: AdditiveBlending })
+    );
+    this.sparkSet = new GrowingInstances(group, this.quadGeo, this.sparkMat, { alpha: true, color: true, renderOrder: 5 }, maxParticles);
+    this.ringSet = new GrowingInstances(group, this.ringGeo, this.ringMat, { alpha: true, color: true, renderOrder: 4 }, maxRings);
     for (let i = 0; i < maxParticles; i++) {
       const mat = new SpriteMaterial({
         map: tex,
@@ -121,8 +148,6 @@ export class Fx {
       });
       const sprite = new Sprite(mat);
       sprite.visible = false;
-      sprite.renderOrder = 5;
-      group.add(sprite);
       this.pool.push({ sprite, mat, vel: new Vector3(), age: 0, life: 1, size: 0.1, grow: 1, gravity: 0, bounce: 0, alpha: 1 });
     }
     for (let i = 0; i < maxRings; i++) {
@@ -136,8 +161,6 @@ export class Fx {
       const mesh = new Mesh(this.ringGeo, mat);
       mesh.rotation.x = -Math.PI / 2;
       mesh.visible = false;
-      mesh.renderOrder = 4;
-      group.add(mesh);
       this.rings.push({ mesh, mat, age: 0, life: 1, radius: 1, alpha: 1 });
     }
   }
@@ -214,6 +237,55 @@ export class Fx {
     });
   }
 
+  /** Motes that start on a ring around `pos` and are pulled into it, a little
+   *  off-centre so they read as a swirl rather than spokes. */
+  implode(pos: Vector3, color: number, count = 24, radius = 1.4, life = 0.5) {
+    const n = Math.max(4, Math.round(count * this.density));
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.4;
+      const r = radius * (0.7 + Math.random() * 0.45);
+      const start = new Vector3(pos.x + Math.cos(a) * r, pos.y + 0.05 + Math.random() * 0.5, pos.z + Math.sin(a) * r);
+      const l = life * (0.75 + Math.random() * 0.4);
+      // Aim past the centre on a tangent, so the paths curl.
+      const tx = -Math.sin(a) * r * 0.35;
+      const tz = Math.cos(a) * r * 0.35;
+      const vel = new Vector3((pos.x - start.x + tx) / l, (pos.y - start.y) / l, (pos.z - start.z + tz) / l);
+      this.spawn(start, Math.random() < 0.2 ? 0xffffff : color, { vel, life: l, size: 0.05 + Math.random() * 0.06, grow: 0.3, alpha: 0.95 });
+    }
+  }
+
+  /** Flakes drifting down over an area, for frost. */
+  snow(pos: Vector3, color: number, count = 18, spread = 0.9, height = 1.6) {
+    const n = Math.max(4, Math.round(count * this.density));
+    for (let i = 0; i < n; i++) {
+      const start = new Vector3(pos.x + (Math.random() - 0.5) * spread * 2, pos.y + height * (0.5 + Math.random() * 0.6), pos.z + (Math.random() - 0.5) * spread * 2);
+      this.spawn(start, Math.random() < 0.4 ? 0xffffff : color, {
+        vel: new Vector3((Math.random() - 0.5) * 0.4, -(0.9 + Math.random() * 0.9), (Math.random() - 0.5) * 0.4),
+        life: 0.8 + Math.random() * 0.6,
+        size: 0.04 + Math.random() * 0.05,
+        grow: 0.8,
+        alpha: 0.9,
+      });
+    }
+  }
+
+  /** Sparks rising off a spot, for a charge or a shield going up. */
+  rise(pos: Vector3, color: number, count = 14, spread = 0.35, speed = 1.8) {
+    const n = Math.max(3, Math.round(count * this.density));
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = spread * Math.sqrt(Math.random());
+      const start = new Vector3(pos.x + Math.cos(a) * r, pos.y, pos.z + Math.sin(a) * r);
+      this.spawn(start, Math.random() < 0.25 ? 0xffffff : color, {
+        vel: new Vector3(0, speed * (0.6 + Math.random() * 0.8), 0),
+        life: 0.5 + Math.random() * 0.4,
+        size: 0.04 + Math.random() * 0.05,
+        grow: 0.2,
+        alpha: 0.9,
+      });
+    }
+  }
+
   /** Expanding shockwave on the board surface. */
   ring(pos: Vector3, color: number, maxRadius = 0.6, life = 0.42) {
     const r = this.rings.pop() ?? this.liveRings.shift();
@@ -280,15 +352,43 @@ export class Fx {
     }
   }
 
+  /** Copies the live sparks and shockwaves into their instanced meshes.
+   *  Sparks face the camera, as the sprites they stand in for did. */
+  sync(camera: Camera) {
+    camera.getWorldQuaternion(this.qCam);
+    this.group.getWorldQuaternion(this.qParent);
+    // In the group's own space, which may be turned (landscape boards are).
+    const q = this.qParent.invert().multiply(this.qCam);
+    const sparks = this.sparkSet;
+    sparks.n = 0;
+    for (const p of this.live) {
+      const i = sparks.next();
+      this.m4.compose(p.sprite.position, q, p.sprite.scale);
+      sparks.mesh.setMatrixAt(i, this.m4);
+      sparks.mesh.setColorAt(i, p.mat.color);
+      sparks.alpha!.setX(i, p.mat.opacity);
+    }
+    sparks.commit();
+    const rings = this.ringSet;
+    rings.n = 0;
+    for (const r of this.liveRings) {
+      const i = rings.next();
+      r.mesh.updateMatrix();
+      rings.mesh.setMatrixAt(i, r.mesh.matrix);
+      rings.mesh.setColorAt(i, r.mat.color);
+      rings.alpha!.setX(i, r.mat.opacity);
+    }
+    rings.commit();
+  }
+
   dispose() {
-    for (const p of [...this.pool, ...this.live]) {
-      this.group.remove(p.sprite);
-      p.mat.dispose();
-    }
-    for (const r of [...this.rings, ...this.liveRings]) {
-      this.group.remove(r.mesh);
-      r.mat.dispose();
-    }
+    for (const p of [...this.pool, ...this.live]) p.mat.dispose();
+    for (const r of [...this.rings, ...this.liveRings]) r.mat.dispose();
+    this.sparkSet.dispose();
+    this.ringSet.dispose();
+    this.sparkMat.dispose();
+    this.ringMat.dispose();
+    this.quadGeo.dispose();
     this.ringGeo.dispose();
     this.pool = [];
     this.live = [];
@@ -296,6 +396,12 @@ export class Fx {
     this.liveRings = [];
   }
 }
+
+/** Flying orbs that have landed, kept for the next flight. A wide wave on a
+ *  full board launches well over a hundred at once. */
+const flyers: Mesh[] = [];
+/** Orbs in the air right now; trails thin out as this climbs. */
+let inFlight = 0;
 
 /** A glossy sphere arcs from `from` to `to`, tumbling in flight and leaving
  *  a short trail, then lands with a squash. `speed` > 1 flies faster — deep
@@ -311,10 +417,16 @@ export function travelOrb3d(
 ): Promise<void> {
   const speed = opts.speed ?? 1;
   return new Promise((resolve) => {
-    const mesh = new Mesh(geometry, material);
+    const mesh = flyers.pop() ?? new Mesh(geometry, material);
+    mesh.geometry = geometry;
+    mesh.material = material;
     mesh.position.copy(from);
+    mesh.rotation.set(0, 0, 0);
+    mesh.scale.set(1, 1, 1);
+    mesh.visible = true;
     mesh.castShadow = true;
     group.add(mesh);
+    inFlight++;
 
     const dir = new Vector3().subVectors(to, from);
     const dist = Math.max(0.0001, dir.length());
@@ -338,19 +450,25 @@ export function travelOrb3d(
         mesh.position.z = from.z + (to.z - from.z) * t;
         mesh.position.y = baseY + Math.sin(Math.PI * t) * arcHeight;
         const dt = 1 / 60 / 0.28;
-        mesh.rotateX(wx * dt);
-        mesh.rotateY(wy * dt);
-        mesh.rotateZ(wz * dt);
+        // One set(), not three +=: each change to an Euler re-derives the
+        // quaternion.
+        const r = mesh.rotation;
+        r.set(r.x + wx * dt, r.y + wy * dt, r.z + wz * dt);
         // Stretched along the direction of travel at the fastest point of the
         // arc, round again at either end.
         const stretch = 1 + Math.sin(Math.PI * t) * 0.18;
         mesh.scale.set(stretch, 1 / Math.sqrt(stretch), stretch);
-        if (opts.fx && opts.color !== undefined && (frame++ & 1) === 0) {
+        // A mote every other frame per orb; when a wide wave has a hundred
+        // in the air the trails would be thousands a second, so each orb
+        // leaves proportionally fewer and the sky looks the same.
+        if (opts.fx && opts.color !== undefined && (frame++ & 1) === 0 && Math.random() * inFlight < 40) {
           opts.fx.trail(mesh.position, opts.color, radius * 1.1);
         }
       },
       onComplete: () => {
         group.remove(mesh);
+        inFlight--;
+        if (flyers.length < 400) flyers.push(mesh);
         resolve();
       },
     });

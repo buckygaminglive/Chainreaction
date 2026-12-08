@@ -49,6 +49,9 @@ export interface Prefs {
    *  empty entry means "no name given", which falls back to Player N rather
    *  than storing the fallback and pretending it was a choice. */
   names: string[];
+  /** Orb colour chosen for each local seat, as a palette index; -1 (or a
+   *  missing entry) means the seat's usual colour. */
+  colors: number[];
   /** The name this device plays online under. Kept here as well as on the
    *  relay so it survives before an account exists, and so a returning player
    *  is not handed a fresh random name on every visit. */
@@ -88,6 +91,7 @@ const DEFAULTS: Prefs = {
   intro: true,
   orientation: 'auto',
   names: [],
+  colors: [],
   callsign: '',
 };
 
@@ -147,6 +151,9 @@ function read(): Prefs {
       intro: parsed.intro !== false,
       orientation: pick(parsed.orientation, ORIENTATION_KEYS, DEFAULTS.orientation),
       names: readNames(parsed.names),
+      colors: Array.isArray(parsed.colors)
+        ? parsed.colors.slice(0, MAX_SEATS).map((c: unknown) => (Number.isInteger(c) && (c as number) >= 0 && (c as number) < 32 ? (c as number) : -1))
+        : [],
       callsign:
         typeof parsed.callsign === 'string'
           ? parsed.callsign.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, MAX_CALLSIGN_LENGTH)

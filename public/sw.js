@@ -20,7 +20,7 @@
 
 /** Bump on any change to this file, or old clients keep the old worker's
  *  caches around forever. */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL = `reacton-shell-${VERSION}`;
 const RUNTIME = `reacton-runtime-${VERSION}`;
 

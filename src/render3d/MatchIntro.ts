@@ -105,6 +105,14 @@ export const INSIDE = new Vector3(0, 3000, 0);
 
 const ease = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
 const easeIn = (k: number) => k * k * k;
+/** Smootherstep: no jerk at either end, for anything the camera hands over. */
+const smoother = (k: number) => k * k * k * (k * (k * 6 - 15) + 10);
+const easeOut2 = (k: number) => 1 - (1 - k) * (1 - k);
+/** Saved resolution scale for the cutscene on this device (adaptive, see loop). */
+const PX_KEY = 'fissile.intro.px';
+/** Never render the cutscene above this pixel ratio: it is fog, cloud and
+ *  motion, and past 2× nobody sees the difference but the GPU does. */
+const INTRO_MAX_PR = 2;
 const clamp01 = (k: number) => Math.min(1, Math.max(0, k));
 
 export class MatchIntro {
@@ -171,6 +179,23 @@ export class MatchIntro {
   protected cues = new Set<IntroCue>();
 
   protected opts: IntroOptions;
+  /** Compile and upload both halves of the film before the first frame. The
+   *  victory film builds its own scene and does this in prepare(). */
+  protected warmOnStart = true;
+  protected basePr = 1;
+  protected pxScale = 1;
+  protected frameMs = 16.7;
+  protected frames = 0;
+  protected lastPxChange = 0;
+  protected dtSmooth = 1 / 60;
+  /** Fall time when the dive began, so the bomb's wobble carries on unbroken. */
+  protected diveF0 = 0;
+  /** Sideways drift the bomb still had when the drop handed over. */
+  protected driftX = 0;
+  protected tmpA = new Vector3();
+  protected tmpB = new Vector3();
+  protected tmpC = new Vector3();
+  protected tmpD = new Vector3();
   protected glAlive = true;
   protected portrait = false;
   protected baseFov = 50;
@@ -205,7 +230,14 @@ export class MatchIntro {
 
     const d = opts.detail;
     this.renderer = new WebGLRenderer({ antialias: d.antialias, alpha: false, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(pixelRatioFor(d, window.devicePixelRatio || 1));
+    this.basePr = Math.min(INTRO_MAX_PR, pixelRatioFor(d, window.devicePixelRatio || 1));
+    try {
+      const saved = Number(localStorage.getItem(PX_KEY));
+      if (saved >= 0.5 && saved <= 1) this.pxScale = saved;
+    } catch {
+      /* storage unavailable */
+    }
+    this.renderer.setPixelRatio(this.basePr * this.pxScale);
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.toneMapping = ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -228,21 +260,142 @@ export class MatchIntro {
     parent.appendChild(this.layer);
     this.ro.observe(this.layer);
     this.resize();
-    // Compiled before the first frame, so the drop does not open on a hitch.
     if (this.opts.startInFall) this.openInFall();
-    this.renderer.compile(this.scene, this.camera);
     requestAnimationFrame(() => this.layer.classList.add('in'));
+    if (this.warmOnStart) {
+      // Compiled before the first frame, so the drop does not open on a hitch,
+      // but off the main thread where the driver allows it: compiling both
+      // halves in one blocking call froze the screen for a beat (seconds on a
+      // phone) between the tap and the film. Meanwhile the layer shows a
+      // painted night sky matching the opening shot, and the canvas fades in
+      // over it once it has something to show.
+      this.layer.classList.add('warming');
+      void this.warmUpAsync().then(() => this.run());
+    } else {
+      this.renderer.compile(this.scene, this.camera);
+      this.run();
+    }
+  }
+
+  /** Starts the film's clock and frame loop. */
+  protected run() {
+    if (this._phase === 'gone' || !this.glAlive) return;
+    this.layer.classList.remove('warming');
     this.last = performance.now();
     const loop = (now: number) => {
       this.raf = requestAnimationFrame(loop);
-      // Clamped: a long frame (a tab switch, a shader compile) must not throw
-      // the choreography forward in one leap.
-      const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000)) * this.speedUp;
+      const raw = Math.max(0, now - this.last);
       this.last = now;
-      this.step(dt);
+      this.adapt(raw);
+      // Clamped, so a long frame (a tab switch) cannot throw the film forward
+      // in one leap; and smoothed, because phones often deliver frames at an
+      // uneven 16/33 ms beat, and stepping by the raw gaps is what reads as
+      // judder even when the average rate is fine.
+      const dtRaw = Math.min(0.05, raw / 1000);
+      this.dtSmooth += (dtRaw - this.dtSmooth) * 0.3;
+      this.step(this.dtSmooth * this.speedUp);
       this.renderFrame();
     };
     this.raf = requestAnimationFrame(loop);
+  }
+
+  /**
+   * The sky half and the reactor half each have their own lights, and the
+   * set of lights is part of every shader. Switching halves at the porthole
+   * used to recompile every material and upload the chamber's textures right
+   * at the cut: the stall people felt there. Both halves are drawn once here,
+   * before the layer fades in, so each has its shaders and textures ready.
+   */
+  protected async warmUpAsync() {
+    if (!this.glAlive) return;
+    const pos = this.camera.position.clone();
+    const quat = this.camera.quaternion.clone();
+    const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+    try {
+      // Let the sky curtain reach the screen before any GPU work starts.
+      await frame();
+      if (!this.glAlive) return;
+      this.skyGroup.visible = false;
+      this.inside.visible = true;
+      this.camera.position.set(INSIDE.x, INSIDE.y, INSIDE.z + 15);
+      this.camera.lookAt(INSIDE);
+      await this.renderer.compileAsync(this.scene, this.camera);
+      if (!this.glAlive) return;
+      // Drawn once so its textures are uploaded too (the canvas is hidden).
+      this.renderer.render(this.scene, this.camera);
+      await frame();
+      if (!this.glAlive) return;
+      this.inside.visible = false;
+      this.skyGroup.visible = true;
+      this.camera.position.copy(pos);
+      this.camera.quaternion.copy(quat);
+      await this.renderer.compileAsync(this.scene, this.camera);
+      if (!this.glAlive) return;
+      this.renderer.render(this.scene, this.camera);
+    } catch {
+      // No async compile here: the blocking warm-up, as before.
+      if (!this.glAlive) return;
+      this.camera.position.copy(pos);
+      this.camera.quaternion.copy(quat);
+      this.warmUp();
+    }
+    this.inside.visible = this._phase === 'dive' && this.t >= DIVE_CUT;
+    this.skyGroup.visible = !this.inside.visible;
+  }
+
+  protected warmUp() {
+    if (!this.glAlive) return;
+    const pos = this.camera.position.clone();
+    const quat = this.camera.quaternion.clone();
+    try {
+      this.skyGroup.visible = false;
+      this.inside.visible = true;
+      this.camera.position.set(INSIDE.x, INSIDE.y, INSIDE.z + 15);
+      this.camera.lookAt(INSIDE);
+      this.renderer.compile(this.scene, this.camera);
+      this.renderer.render(this.scene, this.camera);
+    } catch {
+      /* compiled on first use instead */
+    }
+    this.inside.visible = false;
+    this.skyGroup.visible = true;
+    this.camera.position.copy(pos);
+    this.camera.quaternion.copy(quat);
+    this.renderer.compile(this.scene, this.camera);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * Adaptive resolution. A phone that cannot hold the frame rate steps the
+   * drawing buffer down (and thins the cloud layer, the main overdraw) until
+   * it can; one that runs comfortably steps back up. The scale is remembered,
+   * so the next intro starts where this one settled.
+   */
+  protected adapt(rawMs: number) {
+    if (rawMs <= 0 || rawMs > 250) return;
+    this.frames++;
+    this.frameMs += (rawMs - this.frameMs) * 0.08;
+    if (this.frames < 20 || this.frames - this.lastPxChange < 24) return;
+    let next = this.pxScale;
+    if (this.frameMs > 22 && this.pxScale > 0.5) next = Math.max(0.5, this.pxScale * 0.8);
+    else if (this.frameMs < 14 && this.pxScale < 1 && this.frames > 90) next = Math.min(1, this.pxScale * 1.12);
+    if (next === this.pxScale) return;
+    this.pxScale = next;
+    this.lastPxChange = this.frames;
+    this.renderer.setPixelRatio(this.basePr * next);
+    this.resize();
+    this.thinClouds(next < 0.7);
+    try {
+      localStorage.setItem(PX_KEY, next.toFixed(2));
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  protected thinClouds(on: boolean) {
+    this.clouds.forEach((c, i) => {
+      if (c.base > 9) c.s.visible = !on || i % 2 === 0;
+    });
   }
 
   /** One frame to the screen; a subclass may run it through effects. */
@@ -342,7 +495,7 @@ export class MatchIntro {
     this.doors[1].rotation.x = -open * 1.25;
     if (t > 0.18) this.cue('release');
 
-    const planeLook = new Vector3(this.plane.position.x + 1.5, 4.3, -5);
+    const planeLook = this.tmpA.set(this.plane.position.x + 1.5, 4.3, -5);
     if (t < RELEASE_AT) {
       this.bomb.position.set(this.plane.position.x, 5 - 1.05, -5);
       this.bomb.rotation.set(0, 0, -Math.PI / 2);
@@ -350,28 +503,41 @@ export class MatchIntro {
     } else {
       this.cue('whistle');
       if (t > RELEASE_AT + 0.25) this.cue('wind');
-      // Forward speed bleeds off while gravity takes over; the bomb noses down.
+      // Forward speed bleeds off while gravity takes over; the bomb noses down
+      // over the whole rest of the drop, landing exactly in the fall's pose
+      // (wobble included) so the hand-over has no snap.
       this.bombVel.x *= Math.exp(-1.2 * dt);
       this.bombVel.y -= GRAVITY * dt;
       this.bomb.position.addScaledVector(this.bombVel, dt);
-      const k = ease(clamp01((t - RELEASE_AT) / 1.05));
-      this.bomb.rotation.set(0.04 * Math.sin(t * 2), 0, -Math.PI / 2 - (Math.PI / 2) * k);
+      const k = smoother(clamp01((t - RELEASE_AT) / (DROP_LEN - RELEASE_AT)));
+      const f = t - DROP_LEN;
+      const rx = 0.04 * Math.sin(t * 2) * (1 - k) + 0.05 * Math.sin(f * 1.7 + 1) * k;
+      const rz = -Math.PI / 2 - (Math.PI / 2) * k + 0.06 * Math.sin(f * 2.1) * k;
+      this.bomb.rotation.set(rx, 0, rz);
     }
 
-    // Camera: holds low, watching the bomber come in; then swings onto the bomb.
-    // Further back on a tall screen, which sees far less sideways.
-    const hold = new Vector3(-3, 1.4, this.portrait ? 15.5 : 10.5);
-    const k = ease(clamp01((t - 0.95) / (DROP_LEN - 0.95)));
-    const chasePos = this.bomb.position.clone().add(this.chase());
+    // Camera: holds low, watching the bomber come in; then swings onto the
+    // bomb. The swing is a smootherstep, and the aim turns by direction (not
+    // by sliding the look point from the far plane to the near bomb, which
+    // spun the view fastest just as it settled).
+    const hold = this.tmpB.set(-3, 1.4, this.portrait ? 15.5 : 10.5);
+    const k = smoother(clamp01((t - 0.85) / (DROP_LEN - 0.85)));
+    const chasePos = this.tmpC.copy(this.bomb.position).add(this.chase());
     this.camera.position.lerpVectors(hold, chasePos, k);
-    const chaseLook = this.bomb.position.clone().add(this.chaseLook());
-    this.look.lerpVectors(planeLook, chaseLook, k);
+    const chaseLook = this.tmpD.copy(this.bomb.position).add(this.chaseLook());
+    const cam = this.camera.position;
+    const da = planeLook.sub(cam);
+    const db = chaseLook.sub(cam);
+    const dist = da.length() * (1 - k) + db.length() * k;
+    da.normalize().lerp(db.normalize(), k).normalize();
+    this.look.copy(cam).addScaledVector(da, dist);
     this.camera.lookAt(this.look);
 
     if (t >= DROP_LEN) {
       this._phase = 'fall';
       this.t = 0;
       this.fallStart.copy(this.bomb.position);
+      this.driftX = this.bombVel.x;
       this.layer.classList.add('falling');
     }
   }
@@ -382,12 +548,22 @@ export class MatchIntro {
     if (!this.streaksPlaced) this.placeStreaks();
     this.wobble(f, 1);
     this.scrollClouds(dt, 1);
+    this.drift(dt);
     this.streakMat.opacity = Math.min(0.55, f * 0.9);
     // The bomber carries on, out of the shot.
     this.plane.position.x += PLANE_SPEED * dt;
     this.plane.position.y += FALL_SPEED * dt;
     this.placeChaseCamera(f);
     if (!this.holding && f >= FALL_BEAT) this.enterDive();
+  }
+
+  /** The sideways speed the bomb kept from the plane fades out, carried by
+   *  the clouds now that the bomb is the fixed point. */
+  protected drift(dt: number) {
+    if (Math.abs(this.driftX) < 0.01) return;
+    this.driftX *= Math.exp(-1.2 * dt);
+    const dx = -this.driftX * dt;
+    for (const c of this.clouds) c.s.position.x += dx;
   }
 
   protected streaksPlaced = false;
@@ -418,14 +594,21 @@ export class MatchIntro {
     return CHASE_LOOK.clone().multiplyScalar(this.portrait ? 1 : 0.4);
   }
 
-  protected placeChaseCamera(f: number) {
+  /** The chase pose at fall time f, into pos and look. The handheld shake
+   *  eases in over the first half second instead of starting mid-shake. */
+  protected chasePose(f: number, pos: Vector3, look: Vector3) {
     const swing = 0.22 * Math.sin(f * 0.45);
-    const off = this.chase().applyAxisAngle(new Vector3(0, 1, 0), swing);
-    off.y += 0.15 * Math.sin(f * 0.8);
-    this.camera.position.copy(this.fallStart).add(off);
-    this.camera.position.x += 0.02 * Math.sin(f * 23);
-    this.camera.position.y += 0.02 * Math.sin(f * 19 + 2);
-    this.look.copy(this.fallStart).add(this.chaseLook());
+    pos.copy(this.chase()).applyAxisAngle(this.tmpA.set(0, 1, 0), swing);
+    pos.y += 0.15 * Math.sin(f * 0.8);
+    pos.add(this.fallStart);
+    const shake = Math.min(1, Math.max(0, f) / 0.6);
+    pos.x += 0.02 * Math.sin(f * 23) * shake;
+    pos.y += 0.02 * Math.sin(f * 19 + 2) * shake;
+    look.copy(this.fallStart).add(this.chaseLook());
+  }
+
+  protected placeChaseCamera(f: number) {
+    this.chasePose(f, this.camera.position, this.look);
     this.camera.lookAt(this.look);
   }
 
@@ -448,6 +631,9 @@ export class MatchIntro {
       this.fallStart.copy(this.bomb.position);
       this.plane.visible = false;
       this.placeChaseCamera(0);
+      this.diveF0 = 0;
+    } else {
+      this.diveF0 = this.t;
     }
     this._phase = 'dive';
     this.t = 0;
@@ -461,34 +647,43 @@ export class MatchIntro {
   protected stepDive(dt: number) {
     const d = this.t;
     if (d < DIVE_CUT) {
-      // Steadies, then the camera rushes the porthole.
-      this.wobble(d + 10, Math.max(0, 1 - d / 0.3));
+      // The fall carries straight on (same wobble, same handheld camera) and
+      // the rush to the porthole eases out of it, so a match turning up never
+      // stops the shot dead.
+      const f = this.diveF0 + d;
+      this.wobble(f, Math.max(0, 1 - d / 0.45));
       this.scrollClouds(dt, 1 + d * 1.5);
+      this.drift(dt);
       this.bomb.updateMatrixWorld(true);
-      const win = this.bomb.localToWorld(PORTHOLE.clone());
-      const normal = new Vector3(0, 0, 1).transformDirection(this.bomb.matrixWorld);
-      const end = win.clone().addScaledVector(normal, 0.07);
+      const win = this.bomb.localToWorld(this.tmpC.copy(PORTHOLE));
+      const normal = this.tmpD.set(0, 0, 1).transformDirection(this.bomb.matrixWorld);
+      const end = normal.multiplyScalar(0.07).add(win);
+      this.chasePose(f, this.camFrom, this.lookFrom);
       const u = easeIn(clamp01(d / DIVE_CUT));
       this.camera.position.lerpVectors(this.camFrom, end, u);
-      this.look.lerpVectors(this.lookFrom, win, ease(clamp01(d / (DIVE_CUT * 0.7))));
+      this.look.lerpVectors(this.lookFrom, win, smoother(clamp01(d / (DIVE_CUT * 0.7))));
       this.camera.lookAt(this.look);
       this.camera.fov = this.baseFov - (this.baseFov - 30) * u;
       this.camera.updateProjectionMatrix();
       this.glass.color.setScalar(0.6 + 1.8 * u);
-      this.flash(Math.max(0, (d - (DIVE_CUT - 0.07)) / 0.07) * 0.85);
+      // The glass fills the view with light: a full white the cut hides in.
+      this.flash(smoother(clamp01((d - (DIVE_CUT - 0.16)) / 0.16)));
     } else {
       if (this.skyGroup.visible) {
         this.skyGroup.visible = false;
         this.inside.visible = true;
-        this.camera.fov = Math.max(62, this.baseFov);
-        this.camera.updateProjectionMatrix();
       }
       const e = clamp01((d - DIVE_CUT) / (DIVE_LEN - DIVE_CUT));
-      // Through the chamber to the core, rolling a little on the way.
-      const z = 15 - 11.6 * easeIn(e) - 2.4 * e;
+      // Out of the glass still rushing forward, settling on the core: fast
+      // first, slowing, and the lens opens from the porthole's narrow view
+      // instead of jumping wide on the cut.
+      const z = 15 - 12.5 * easeOut2(e);
       this.camera.position.set(INSIDE.x, INSIDE.y, INSIDE.z + z);
       this.camera.up.set(Math.sin(e * 0.9), Math.cos(e * 0.9), 0);
       this.camera.lookAt(INSIDE.x, INSIDE.y, INSIDE.z);
+      const wide = Math.max(62, this.baseFov);
+      this.camera.fov = 34 + (wide - 34) * smoother(clamp01(e / 0.6));
+      this.camera.updateProjectionMatrix();
       const time = performance.now() / 1000;
       this.core.rotation.y += dt * (1.2 + e * 6);
       this.core.rotation.x += dt * 0.7;
@@ -507,8 +702,10 @@ export class MatchIntro {
         const wave = Math.sin(time * 14 - i * 0.9) * 0.5 + 0.5;
         (r.material as MeshBasicMaterial).opacity = 0.35 + 0.65 * wave;
       });
-      // The cut's blink fades, then the core going critical whites out.
-      const blink = Math.max(0, 0.85 - (d - DIVE_CUT) / 0.12);
+      // The white holds a moment past the cut, fades, then the core going
+      // critical whites out.
+      const since = d - DIVE_CUT;
+      const blink = since < 0.04 ? 1 : Math.max(0, 1 - smoother(clamp01((since - 0.04) / 0.24)));
       this.flash(Math.max(blink, Math.pow(crit, 1.6)));
       if (crit > 0.15) this.cue('boom');
       if (d >= DIVE_LEN) {

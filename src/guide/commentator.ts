@@ -9,6 +9,7 @@
  */
 import type { GameEngine } from '../game/GameEngine.ts';
 import type { MoveResult } from '../game/types.ts';
+import type { PowerKey } from '../game/powers.ts';
 import type { LineCategory } from './lines.ts';
 import type { Nova } from './nova.ts';
 
@@ -21,6 +22,8 @@ export interface MatchContext {
   rematch: 'won' | 'lost' | null;
   /** Finished matches against her so far — the first few get tips. */
   gamesPlayed: number;
+  /** The mode being played, so she can open with a line about it. */
+  mode?: string;
 }
 
 type Lead = 'even' | 'human' | 'ai';
@@ -63,6 +66,26 @@ export function isRisky(engine: GameEngine, row: number, col: number, aiId: numb
 }
 
 const GREETS: LineCategory[] = ['greet_easy', 'greet_normal', 'greet_hard', 'greet_insane'];
+/** Modes with an opening of their own. Classic just gets the usual hello. */
+const MODE_GREETS: Partial<Record<string, LineCategory>> = { blitz: 'greet_blitz', chaos: 'greet_chaos', power: 'greet_power' };
+const GOT: Record<PowerKey, LineCategory> = {
+  bomb: 'cpu_get_bomb',
+  surge: 'cpu_get_surge',
+  steal: 'cpu_get_steal',
+  blackhole: 'cpu_get_blackhole',
+  freeze: 'cpu_get_freeze',
+  shield: 'cpu_get_shield',
+  timewarp: 'cpu_get_timewarp',
+};
+const USED: Record<PowerKey, LineCategory> = {
+  bomb: 'cpu_use_bomb',
+  surge: 'cpu_use_surge',
+  steal: 'cpu_use_steal',
+  blackhole: 'cpu_use_blackhole',
+  freeze: 'cpu_use_freeze',
+  shield: 'cpu_use_shield',
+  timewarp: 'cpu_use_timewarp',
+};
 
 export class Commentator {
   private ctx: MatchContext | null = null;
@@ -76,6 +99,8 @@ export class Commentator {
   private once = new Set<string>();
   private idleTimer = 0;
   private idleCount = 0;
+  private hurries = 0;
+  private hurryAt = -99;
 
   private nova: Nova;
 
@@ -98,9 +123,13 @@ export class Commentator {
     this.aiWasBehind = false;
     this.once.clear();
     this.idleCount = 0;
+    this.hurries = 0;
+    this.hurryAt = -99;
     let cat: LineCategory = 'greet';
+    const modeGreet = ctx.mode ? MODE_GREETS[ctx.mode] : undefined;
     if (ctx.rematch === 'won') cat = 'rematch_won';
     else if (ctx.rematch === 'lost') cat = 'rematch_lost';
+    else if (modeGreet && Math.random() < 0.75) cat = modeGreet;
     else if (ctx.level >= 0 && Math.random() < 0.5) cat = GREETS[ctx.level] ?? 'greet';
     // A beat after the board lands, so she isn't talking over the tiles-in.
     window.setTimeout(() => {
@@ -149,6 +178,17 @@ export class Commentator {
     void this.nova.say(pick.cat, { priority: pick.priority });
   }
 
+  /** Blitz: the player's clock is nearly out. A few times a match at most,
+   *  and never twice in a row of turns. */
+  clockLow() {
+    if (!this.ctx || this.nova.speaking || this.hurries >= 3) return;
+    const moveNo = this.humanMoves + this.aiMoves;
+    if (moveNo - this.hurryAt < 4 || !this.nova.chance(0.7)) return;
+    this.hurries++;
+    this.hurryAt = moveNo;
+    void this.nova.say('blitz_hurry', { priority: 1.5 });
+  }
+
   /** The match is over; the result line is said by whoever shows the card. */
   end() {
     this.disarmIdle();
@@ -166,6 +206,19 @@ export class Commentator {
   ): { cat: LineCategory; priority: number } | null {
     const spaced = moveNo - this.lastLineAt >= 2;
     const n = this.nova;
+
+    // 0. Chaos: a power used, or one just earned, is always worth a word. Her
+    //    own get a line naming the power and what she means to do with it.
+    for (const ev of result.events) {
+      if (ev.type !== 'usePower') continue;
+      if (human) return n.chance(0.8) ? { cat: 'player_power_hit', priority: 2 } : null;
+      return { cat: USED[ev.power], priority: 2.5 };
+    }
+    const earned = result.events.find((e) => e.type === 'power');
+    if (earned && earned.type === 'power') {
+      if (earned.player === ctx.aiId) return { cat: GOT[earned.power], priority: 2.2 };
+      if (earned.player === ctx.humanId && n.chance(0.85)) return { cat: 'player_power', priority: 2 };
+    }
 
     // 1. The move itself was a big one.
     if (result.chain >= 6 || result.captured >= 8) {

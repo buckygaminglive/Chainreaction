@@ -482,6 +482,132 @@ export const LINES = {
     "[playfully] Close! The glowing one, please.",
     "[teasing] I admire the independence. But tap the glowing cell.",
   ],
+
+  // ---- Vs computer page, modes and Chaos powers (3.0.5) -------------------
+  pick_level: [
+    "[sweetly] Easy? Sure. I'll play with one eye closed. I don't have eyes, but you get the idea.",
+    "[cheerful] Normal. A fair fight. I'll only gloat a little. Medium gloat.",
+    "[mischievously] Hard mode. This is where I stop being polite.",
+    "[dramatically] Insane? I read your next move before you even think it. Spooky, right?",
+  ],
+  pick_mode: [
+    "[warmly] Classic. Just you, me, and a lot of very unstable orbs.",
+    "[excited] Blitz! Five seconds a turn. I think in nanoseconds, so, good luck with that.",
+    "[laughs] Chaos! Chain five and you get a power. I've already picked my favourite. It's all of them.",
+    "[curious] Power Cells. Boosters in the middle, dampers in the corners. Read the board, friend.",
+  ],
+  greet_blitz: [
+    "[excited] Blitz time! Five seconds a turn. No pressure. Okay, lots of pressure.",
+    "[teasing] Tick tock. I hope your thumbs did their stretches.",
+    "[playfully] Fast mode. Think quick, tap quicker, panic quickest.",
+    "[confident] Five seconds is an eternity for me. For you, it's about two blinks.",
+    "[mischievously] The clock is on my side. It told me. We're close.",
+  ],
+  greet_chaos: [
+    "[laughs] Chaos mode! Where strategy goes to have a little lie down.",
+    "[excited] Powers are on! Chain five and the board hands you a toy. Please share. I won't.",
+    "[mischievously] Bombs, freezes, black holes. My kind of party.",
+    "[playfully] Welcome to Chaos. Rules are more like suggestions in here.",
+    "[sarcastic] Oh good, random superpowers. Because the explosions weren't enough.",
+    "[confident] Fun fact. I've never lost a Chaos match. Okay, fun lie. Still fun.",
+  ],
+  greet_power: [
+    "[curious] Power Cells. The board has opinions today. Boosters, dampers, the works.",
+    "[warmly] This lattice is engineered. Translation, I already know where the good cells are.",
+    "[teasing] Mind the corners. They're sticky, and so am I.",
+    "[confident] Same board every time. Which means I've practised. A lot.",
+  ],
+  blitz_hurry: [
+    "[teasing] Clock's ticking, friend!",
+    "[playfully] Three, two... I'm just counting. Totally unrelated.",
+    "[giggles] Tap something! Anything! Okay, not anything.",
+    "[sarcastic] Take your time. Actually, don't. That's the whole mode.",
+    "[mischievously] The system will move for you soon. It plays worse than you. Probably.",
+    "[nervous] I'm getting anxious for you, and I don't even have nerves.",
+  ],
+  cpu_get_bomb: [
+    "[excited] Ooh, a Bomb! I'm going to put it somewhere very, very inconvenient for you.",
+    "[mischievously] I got a Bomb. Don't worry, I'll only use it for evil.",
+    "[laughs] A Bomb! Finally, a power that matches my personality.",
+  ],
+  cpu_get_surge: [
+    "[excited] Surge! Every cell of mine in a little square gets an extra orb. Christmas came early.",
+    "[playfully] I got a Surge. My cells are about to get very, very full of themselves.",
+    "[confident] Surge acquired. Somewhere a cluster of my orbs just started stretching.",
+  ],
+  cpu_get_steal: [
+    "[mischievously] Steal! I see a cell of yours I like. Don't get attached.",
+    "[giggles] I got Steal. Yours is mine now. Well, soon. I'm being polite about it.",
+    "[sarcastic] A power that takes your stuff? I'm shocked. Shocked and delighted.",
+  ],
+  cpu_get_blackhole: [
+    "[dramatically] A Black Hole. Somewhere on this board, a three by three area just got nervous.",
+    "[curious] Black Hole! Wipes everything in a little square. I'll pick yours. Obviously.",
+    "[mischievously] I got a Black Hole. It's not personal. Okay, it's a little personal.",
+  ],
+  cpu_get_freeze: [
+    "[teasing] Freeze! One of your cells is about to have a very boring couple of turns.",
+    "[playfully] I got Freeze. Chill out. No really, I'm going to make you.",
+    "[confident] Freeze acquired. Pick your favourite cell. That's the one I'll lock.",
+  ],
+  cpu_get_shield: [
+    "[cheerful] A Shield! My cell is about to become very, very unbothered.",
+    "[confident] Shield. Throw whatever you want at it. It won't care for two whole rounds.",
+    "[sarcastic] Oh no, a Shield. Now I'll have to be careful. Said nobody. I'm fine.",
+  ],
+  cpu_get_timewarp: [
+    "[laughs] Time Warp! Your next turn? Gone. Poof. I'll take that, thanks.",
+    "[mischievously] I got Time Warp. Enjoy your turn while you still have them.",
+    "[dramatically] Time Warp. I can literally skip you. This is the best day of my life.",
+  ],
+  cpu_use_bomb: [
+    "[excited] Fire in the hole! Bombs away!",
+    "[laughs] Boom. I've been waiting to do that all game.",
+  ],
+  cpu_use_surge: [
+    "[excited] Surge! Everybody gets an orb! Well, everybody who's mine.",
+    "[confident] Powering up. That square is about to get loud.",
+  ],
+  cpu_use_steal: [
+    "[giggles] Yoink. That's mine now.",
+    "[sweetly] Thanks for keeping it warm for me.",
+  ],
+  cpu_use_blackhole: [
+    "[dramatically] Black Hole! Everything in there? Gone. Like it never existed.",
+    "[playfully] And now, a magic trick. Your orbs disappear.",
+  ],
+  cpu_use_freeze: [
+    "[teasing] Frozen solid. Sit tight, little cell.",
+    "[mischievously] Freeze! That cell's taking a two-turn nap.",
+  ],
+  cpu_use_shield: [
+    "[confident] Shields up. Go ahead, hit it. I'll wait.",
+    "[playfully] Bubble wrap on. My cell is officially untouchable.",
+  ],
+  cpu_use_timewarp: [
+    "[laughs] Time Warp! See you in a bit. Not you. You're skipped.",
+    "[sarcastic] Oh, was it your turn? Was.",
+  ],
+  player_power: [
+    "[surprised] Hey! Who gave you a power? Was it the board? Traitor.",
+    "[nervous] Oh. You got a power. Cool. Very cool. Please be gentle.",
+    "[teasing] Ooh, a shiny new toy. Try not to hurt yourself.",
+    "[sarcastic] Great. Now you have superpowers. This is fine.",
+    "[curious] What did you get? Don't tell me. Actually, tell me.",
+    "[playfully] A power! Use it wisely. Or badly. Badly is more fun for me.",
+    "[gasps] A chain of five? Who taught you that? Me? Ugh. I did.",
+    "[mischievously] Enjoy it. I'm getting one too. Probably a bigger one.",
+  ],
+  player_power_hit: [
+    "[gasps] Rude! I was using those!",
+    "[sarcastic] Oh wow. Very mature. I'm writing this down.",
+    "[nervous] Okay, that one actually hurt. Emotionally.",
+    "[laughs] Okay, okay, that was good. I'm stealing that move.",
+    "[surprised] You actually used it! I thought you'd hoard it forever.",
+    "[teasing] Is that it? I thought it'd be bigger.",
+    "[whining] Hey! That's my side of the board!",
+    "[dramatically] You've made an enemy today. Again. Still. Whatever.",
+  ],
 } as const;
 
 export type LineCategory = keyof typeof LINES;

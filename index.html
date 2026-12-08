@@ -46,12 +46,6 @@
            most needs to be visible. -->
       <div id="conn-status" class="conn-status hidden"></div>
 
-      <!-- ATTRACT MODE — a real match plays itself behind the title screen.
-           A direct child of #app rather than of the menu section, so it can
-           never be dragged around by that section's own scrolling, and so a
-           screen change never has to re-parent a live WebGL canvas. -->
-      <div id="attract-host" class="attract-host hidden" aria-hidden="true"></div>
-
       <!-- TAB BAR — the five top-level places. Shown on those five pages and
            nowhere else: a match, the lobby and the ranked queue each take the
            whole screen, and say how to get back in their own header. -->
@@ -65,11 +59,17 @@
       </nav>
 
 
-      <!-- HOME — one primary action and a short list. Online play is the big
-           button; everything else is a row with an icon, a line saying what
-           it is, and a chevron. The brand mark and wordmark stay; the live
-           match plays behind them. -->
-      <section id="screen-menu" class="screen home">
+      <!-- HOME — the reactor. A pre-rendered film of a real cascade plays behind
+           the top of the screen (public/ui/home-reactor.mp4, see
+           scripts/render-home-film.mjs), so the phone decodes video instead of
+           running WebGL on the menu. The readout follows the film's beats; the
+           one primary action is the solid slab, the rest are cut-corner tiles.
+           Style rules: BRAND-STYLE.md. -->
+      <section id="screen-menu" class="screen home home-reactor">
+        <div class="home-film" aria-hidden="true">
+          <video id="home-film" muted loop playsinline disablepictureinpicture preload="auto" poster="/ui/home-reactor-poster.webp"></video>
+        </div>
+
         <header class="home-top">
           <button id="profile-btn" class="home-profile" aria-label="Open profile">
             <span id="home-avatar" class="home-avatar"></span>
@@ -87,118 +87,174 @@
           </div>
         </header>
 
+        <div id="reactor-hud" class="reactor-hud is-idle" aria-hidden="true">
+          <div>
+            <span class="hud-k">Core mass</span>
+            <span class="hud-pips"><i></i><i></i><i></i><i></i></span>
+            <span id="hud-status" class="hud-st">Charging</span>
+          </div>
+          <div class="hud-chain">
+            <span class="hud-k">Chain</span>
+            <b id="hud-chain"><small>×</small>0</b>
+          </div>
+        </div>
+
         <div class="home-hero">
-          <svg class="mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
-            <circle class="mark-shell" cx="32" cy="32" r="19" />
-            <g class="mark-traces">
-              <path d="M32 23V15" /><path d="M32 41v8" />
-              <path d="M23 32h-8" /><path d="M41 32h8" />
-            </g>
-            <g class="mark-nodes">
-              <circle cx="32" cy="12" r="3.4" /><circle cx="32" cy="52" r="3.4" />
-              <circle cx="12" cy="32" r="3.4" /><circle cx="52" cy="32" r="3.4" />
-            </g>
-            <circle class="mark-wave" cx="32" cy="32" r="10" />
-            <circle class="mark-core" cx="32" cy="32" r="10" />
-          </svg>
-          <h1 class="logo">FISSILE</h1>
-          <p class="tagline">Chain reaction strategy</p>
+          <span class="wm-kicker" aria-hidden="true"><i></i>Chain Reactor</span>
+          <h1 class="logo home-word wordmark" data-text="FISSILE">FISSILE</h1>
+          <p class="tagline home-line">Overload a cell. Start the chain. Take the board.</p>
         </div>
 
         <div class="home-actions">
-          <button id="play-online-btn" class="cta-btn">
-            <span class="cta-icon"><i data-icon="globe"></i></span>
-            <span class="cta-text">
-              <span class="cta-title">Play online</span>
-              <span class="cta-sub">Ranked, friends and private rooms</span>
+          <button id="play-online-btn" class="home-play">
+            <span class="home-play-face cut">
+            <span class="home-play-t">
+              <b>Play online</b>
+              <span>Ranked · friends · private rooms</span>
             </span>
-            <i data-icon="chevron-right" class="cta-go"></i>
+            <span class="home-play-go cut"><i data-icon="arrow-right"></i></span>
+            </span>
           </button>
 
-          <button id="play-btn" class="cta-btn cta-alt" aria-haspopup="dialog">
-            <span class="cta-icon"><i data-icon="users"></i></span>
-            <span class="cta-text">
-              <span class="cta-title">Pass and play</span>
-              <span class="cta-sub">2–10 players on one device</span>
-            </span>
-            <i data-icon="chevron-right" class="cta-go"></i>
-          </button>
-
-          <div class="list-group">
-            <button id="cpu-btn" class="list-row">
-              <span class="row-icon"><i data-icon="bot"></i></span>
-              <span class="row-text">
-                <span class="row-title">Play vs computer</span>
-                <span id="cpu-sub" class="row-sub">Normal</span>
-              </span>
-              <i data-icon="chevron-right" class="row-go"></i>
+          <div class="home-trio">
+            <button id="cpu-btn" class="home-tile">
+              <span class="home-tile-face cut"><span class="home-tile-in cut">
+                <i data-icon="bot"></i>
+                <span class="home-tile-n">Vs computer</span>
+                <span id="cpu-sub" class="home-tile-s">Normal</span>
+              </span></span>
             </button>
-            <button id="daily-btn" class="list-row">
-              <span class="row-icon row-icon-warm"><i data-icon="zap"></i></span>
-              <span class="row-text">
-                <span class="row-title">Daily Blast <span id="daily-streak" class="row-badge">#1</span></span>
-                <span id="daily-sub" class="row-sub">Find today's biggest chain</span>
-              </span>
-              <i data-icon="chevron-right" class="row-go"></i>
+            <button id="play-btn" class="home-tile">
+              <span class="home-tile-face cut"><span class="home-tile-in cut">
+                <i data-icon="wifi"></i>
+                <span class="home-tile-n">Local play</span>
+                <span class="home-tile-s">No internet needed</span>
+              </span></span>
+            </button>
+            <button id="daily-btn" class="home-tile home-tile-warm">
+              <span class="home-tile-face cut"><span class="home-tile-in cut">
+                <i data-icon="zap"></i>
+                <span class="home-tile-n">Daily <span id="daily-streak">#1</span></span>
+                <span id="daily-sub" class="home-tile-s">Find today's biggest chain</span>
+              </span></span>
             </button>
           </div>
         </div>
 
         <nav class="home-links" aria-label="More">
           <button id="lesson-btn" class="text-link"><i data-icon="graduation-cap"></i>Learn with Nova</button>
+          <button id="install-btn" class="text-link hidden" type="button"><i data-icon="download"></i>Install app</button>
         </nav>
       </section>
 
-      <!-- DAILY — today's puzzle, the streak and the week. The board itself is
-           drawn on the page, so you can study it before you commit a try. -->
-      <section id="screen-daily-page" class="screen page tab-page hidden">
-        <header class="page-head">
-          <div class="page-titles">
-            <h1 class="page-title">Daily Blast</h1>
-            <span id="dp-eyebrow" class="page-sub">Puzzle #1</span>
-          </div>
-          <div class="page-actions">
-            <span class="page-pill"><span class="pill-k">next in</span> <span id="dp-countdown">--:--</span></span>
-          </div>
-        </header>
-        <div class="page-body cols-2">
-          <div class="panel dp-hero">
-            <div id="dp-preview" class="dp-preview" aria-label="Today's board"></div>
-            <div class="dp-side">
-              <p id="dp-status" class="dp-status">One move. Set off the biggest chain reaction on the board.</p>
-              <div id="dp-tries" class="dp-tries" aria-label="Tries"></div>
+      <!-- DAILY — a new situation every day, the same for the whole world:
+           the mission, its board, the global standings, your league and
+           streak, and what tomorrow brings. -->
+      <section id="screen-daily-page" class="screen page tab-page hidden daily-page">
+        <div class="page-body dp-body">
+          <div class="dp-head">
+            <div class="dp-titles">
+              <span class="wm-kicker" aria-hidden="true"><i></i><span id="dp-kicker">Daily</span></span>
+              <h1 class="dp-word wordmark" data-text="Daily">Daily</h1>
             </div>
-            <button id="dp-play-btn" class="primary-btn">Play today's puzzle</button>
-            <button id="dp-share-btn" class="ghost-btn wide-btn hidden">Share result</button>
+            <div class="dp-clock">
+              <span class="ro-k">Next mission</span>
+              <b id="dp-countdown">--:--</b>
+            </div>
+          </div>
+          <p class="dp-lede">A new situation every day. One board for the whole world.</p>
+
+          <article class="dp-mission">
+            <div class="dp-m-in">
+              <div class="dp-m-head">
+                <span id="dp-glyph" class="dp-m-glyph"></span>
+                <div class="dp-m-titles">
+                  <span id="dp-tag" class="dp-m-tag">Mission</span>
+                  <h2 id="dp-title" class="dp-m-title">Mission</h2>
+                </div>
+                <div class="dp-m-diff">
+                  <span class="ro-k">Level</span>
+                  <span id="dp-diff" class="dp-pips"></span>
+                </div>
+              </div>
+              <p id="dp-brief" class="dp-brief"></p>
+              <div id="dp-preview" class="dp-preview" aria-label="Today's board"></div>
+              <div class="dp-obj">
+                <span class="ro-k">Objective</span>
+                <p id="dp-objective"></p>
+              </div>
+              <div class="dp-readouts">
+                <div class="dp-ro"><span class="ro-k">Moves</span><b id="dp-moves">3</b></div>
+                <div class="dp-ro"><span id="dp-par-k" class="ro-k">Machine par</span><b id="dp-par">—</b></div>
+                <div class="dp-ro"><span class="ro-k">Tries</span><span id="dp-tries" class="dp-tries"></span></div>
+              </div>
+              <div id="dp-result" class="dp-result hidden"></div>
+              <button id="dp-play-btn" class="dp-go"><span class="dp-go-t"><b>Start mission</b><small>3 tries · best one counts</small></span><i data-icon="chevron-right"></i></button>
+              <button id="dp-share-btn" class="ghost-btn wide-btn hidden">Share result</button>
+            </div>
+          </article>
+
+          <section class="dp-panel dp-standings">
+            <div class="dp-p-head">
+              <span class="ro-k">Global standings</span>
+              <div id="dp-seg" class="dp-seg" role="tablist">
+                <button data-board="day" class="on" role="tab">Today</button>
+                <button data-board="week" role="tab">This week</button>
+              </div>
+            </div>
+            <p id="dp-board-meta" class="dp-board-meta">Loading the world…</p>
+            <ol id="dp-board" class="dp-board"></ol>
+            <div id="dp-me-row" class="dp-me-row hidden"></div>
+          </section>
+
+          <div class="dp-duo">
+            <section class="dp-panel dp-league">
+              <span class="ro-k">Weekly league</span>
+              <b id="dp-league-name" class="dp-league-name">Unplaced</b>
+              <div id="dp-league-bar" class="dp-league-bar"><i></i></div>
+              <p id="dp-league-sub" class="dp-mini">Finish a mission to join this week’s league.</p>
+            </section>
+            <section class="dp-panel dp-streak">
+              <span class="ro-k">Streak</span>
+              <div class="dp-streak-row"><b id="dp-streak" class="dp-streak-v">0</b><span id="dp-freezes" class="dp-freezes" aria-label="Streak freezes"></span></div>
+              <p id="dp-streak-sub" class="dp-mini">7 days banks a freeze</p>
+              <p id="dp-streak-best" class="dp-mini faint">Best 0</p>
+            </section>
           </div>
 
-          <div class="win-metrics dp-metrics">
-            <div class="win-metric"><span class="mv" id="dp-streak">0</span><span class="mk">day streak</span></div>
-            <div class="win-metric"><span class="mv" id="dp-played">0</span><span class="mk">played</span></div>
-            <div class="win-metric"><span class="mv" id="dp-perfect">0</span><span class="mk">perfect</span></div>
-          </div>
-
-          <section class="page-section">
-            <h2 class="section-label">This week</h2>
+          <section class="dp-panel">
+            <div class="dp-p-head"><span class="ro-k">This week</span><span id="dp-week-total" class="dp-week-total">0 / 21 ★</span></div>
             <div id="dp-week" class="dp-week"></div>
           </section>
 
-          <section class="page-section">
-            <h2 class="section-label">How it works</h2>
-            <ol class="dp-rules">
-              <li>Everyone in the world gets the same board today.</li>
-              <li>You have three tries. Each one is a single move.</li>
-              <li>Match the deepest chain the board allows for a perfect score — then send it to your group.</li>
-            </ol>
+          <section class="dp-panel dp-next">
+            <span id="dp-next-glyph" class="dp-next-glyph"></span>
+            <div class="dp-next-t">
+              <span class="ro-k">Tomorrow</span>
+              <b id="dp-next-name">—</b>
+              <span id="dp-next-in" class="dp-mini">unlocks in --:--</span>
+            </div>
+            <span id="dp-next-diff" class="dp-pips"></span>
           </section>
+
+          <details class="dp-how">
+            <summary>How the Daily works</summary>
+            <ol>
+              <li>Every day at 00:00 UTC a new mission goes live: the same board and the same rival for everyone.</li>
+              <li>The rival answers every move you make, and it always plays the same way. Read it, then beat it.</li>
+              <li>Clear the objective for one star. Match the machine's par for two, beat it for three.</li>
+              <li>Three tries; your best run counts. The server replays your moves to score them, so every rank is real.</li>
+              <li>Monday is a warm-up and Sunday is the boss. Weekly league totals reset every Monday.</li>
+            </ol>
+          </details>
         </div>
       </section>
 
       <!-- PROFILE — identity, rank, record and the app's own settings. -->
-      <section id="screen-profile" class="screen page tab-page hidden">
-        <header class="page-head">
+      <section id="screen-profile" class="screen page tab-page hidden profile-page">
+        <header class="page-head prof-head">
           <div class="page-titles">
-            <h1 class="page-title">Profile</h1>
+            <h1 class="sr-only">Profile</h1>
           </div>
           <div class="page-actions">
             <button id="profile-settings-btn" class="icon-btn" aria-label="Settings">
@@ -206,56 +262,69 @@
             </button>
           </div>
         </header>
-        <div class="page-body profile-card">
-          <!-- IDENTITY -->
-          <div class="profile-head">
-            <button id="profile-avatar-btn" class="profile-avatar" aria-label="Change avatar" aria-haspopup="true"></button>
-            <div class="profile-id">
-              <h2 id="profile-name">Player</h2>
-              <p class="profile-code">
-                <span class="profile-code-label">friend code</span>
-                <code id="profile-code">------</code>
-                <button id="profile-copy-btn" class="mini-btn" aria-label="Copy friend code">copy</button>
-              </p>
-              <button id="profile-rename-btn" class="mini-btn">Change name</button>
+        <div class="page-body profile-card prof-body">
+          <!-- STAGE: your crew member, lit, with the picker right under -->
+          <div class="prof-stage" aria-hidden="false">
+            <span class="prof-rings" aria-hidden="true"><i></i><i></i><b></b></span>
+            <button id="profile-avatar-btn" class="prof-hero" aria-label="Change avatar" aria-controls="profile-avatar-picker"></button>
+          </div>
+
+          <div class="prof-who">
+            <span class="wm-kicker prof-kicker" aria-hidden="true"><i></i>Player</span>
+            <h2 id="profile-name" class="prof-name wordmark" data-text="Player">Player</h2>
+            <div class="prof-chips">
+              <span class="prof-chip prof-rank-chip"><span id="profile-badge" class="prof-chip-badge"></span><b id="profile-rank-name">Unranked</b><span id="profile-rating">0</span></span>
+              <span class="prof-chip"><i data-icon="sparkles"></i>LV <b id="profile-level">1</b></span>
+              <span class="prof-chip"><i data-icon="hash"></i><code id="profile-code">------</code></span>
             </div>
           </div>
 
-          <div id="profile-avatar-picker" class="avatar-picker hidden" role="group" aria-label="Choose an avatar"></div>
+          <div id="profile-avatar-picker" class="avatar-picker prof-picker" role="group" aria-label="Choose an avatar"></div>
 
-          <!-- RANK -->
-          <div class="panel profile-rank">
-            <div id="profile-badge" class="profile-badge"></div>
-            <div class="profile-rank-body">
-              <div class="profile-rank-name" id="profile-rank-name">Bronze</div>
-              <div class="profile-rating"><span id="profile-rating">0</span> <span class="field-unit">pts</span></div>
-              <div class="rank-track" role="progressbar" aria-label="Progress to next rank" aria-valuemin="0" aria-valuemax="100">
-                <div id="profile-rank-fill" class="rank-fill"></div>
-              </div>
-              <p class="field-note" id="profile-rank-note">Play ranked matches to climb.</p>
-            </div>
+          <div class="prof-acts">
+            <button id="profile-rename-btn" class="prof-key"><i data-icon="pencil"></i><span>Rename</span></button>
+            <button id="profile-copy-btn" class="prof-key cy" aria-label="Copy friend code"><i data-icon="copy"></i><span id="profile-copy-label">Copy code</span></button>
           </div>
 
-          <!-- RECORD -->
-          <div class="win-metrics profile-metrics">
-            <div class="win-metric"><span class="mv" id="profile-wins">0</span><span class="mk">wins</span></div>
-            <div class="win-metric"><span class="mv" id="profile-losses">0</span><span class="mk">losses</span></div>
-            <div class="win-metric"><span class="mv" id="profile-winrate">—</span><span class="mk">win rate</span></div>
-            <div class="win-metric"><span class="mv" id="profile-chain">×0</span><span class="mk">best chain</span></div>
+          <form id="profile-rename" class="prof-rename hidden" autocomplete="off">
+            <input id="profile-name-input" class="prof-input" maxlength="16" placeholder="Your name" enterkeyhint="done" spellcheck="false" aria-label="Your name" />
+            <button type="submit" class="prof-key cy prof-save"><i data-icon="check"></i><span>Save</span></button>
+            <button type="button" id="profile-rename-cancel" class="prof-key prof-x" aria-label="Cancel"><i data-icon="x"></i></button>
+          </form>
+          <p id="profile-name-note" class="prof-note" aria-live="polite"></p>
+
+          <!-- RANKED RECORD -->
+          <div class="prof-sec">Ranked record</div>
+          <div class="prof-grid">
+            <div class="prof-tile" style="--i:0"><div class="prof-tile-in">
+              <div class="prof-ro"><b><span id="profile-wins">0</span><small>/<span id="profile-losses">0</span></small></b><span class="hud-k">Wins / losses</span></div>
+              <i data-icon="swords"></i>
+            </div></div>
+            <div class="prof-tile" style="--i:1"><div class="prof-tile-in">
+              <div class="prof-ro"><b id="profile-winrate">—</b><span class="hud-k">Win rate</span></div>
+              <i data-icon="percent"></i>
+            </div></div>
+            <div class="prof-tile" style="--i:2"><div class="prof-tile-in">
+              <div class="prof-ro"><b id="profile-chain">×0</b><span class="hud-k">Best chain</span></div>
+              <i data-icon="zap"></i>
+            </div></div>
+            <div class="prof-tile prof-next" style="--i:3"><div class="prof-tile-in">
+              <div class="prof-ro"><b id="profile-next-n">—</b><span class="hud-k" id="profile-rank-note">Play ranked</span></div>
+              <i data-icon="trending-up"></i>
+              <span class="prof-next-bar" role="progressbar" aria-label="Progress to next rank" aria-valuemin="0" aria-valuemax="100"><s id="profile-rank-fill"></s></span>
+            </div></div>
           </div>
 
-          <div class="field">
-            <div class="field-label">Recent matches <span class="field-unit">ranked only</span></div>
-            <div id="profile-history" class="history-list"></div>
-          </div>
+          <!-- FORM + MATCHES -->
+          <div class="prof-sec">Form <em>last 5 ranked</em></div>
+          <div id="profile-form" class="prof-form"></div>
+          <div id="profile-history" class="history-list prof-history"></div>
 
-          <div class="field">
-            <div class="field-label">On this device <span class="field-unit">local play</span></div>
-            <div id="profile-local" class="profile-local"></div>
-          </div>
+          <!-- DEVICE -->
+          <div class="prof-sec">On this device <em>local play</em></div>
+          <div id="profile-local" class="prof-dev"></div>
 
-          <div class="field">
-            <div class="field-label">More</div>
+          <div class="prof-sec">More</div>
             <div class="list-group">
               <button id="profile-settings-row" class="list-row"><span class="row-icon"><i data-icon="settings"></i></span><span class="row-text"><span class="row-title">Settings</span></span><i data-icon="chevron-right" class="row-go"></i></button>
               <button id="profile-lesson-row" class="list-row"><span class="row-icon"><i data-icon="graduation-cap"></i></span><span class="row-text"><span class="row-title">Lesson with Nova</span></span><i data-icon="chevron-right" class="row-go"></i></button>
@@ -265,65 +334,140 @@
               <a class="list-row" href="https://chainreaction-sooty.vercel.app/terms.html" target="_blank" rel="noopener"><span class="row-icon"><i data-icon="file-text"></i></span><span class="row-text"><span class="row-title">Terms</span></span><i data-icon="external-link" class="row-go"></i></a>
             </div>
             <p id="app-version" class="app-version">FISSILE</p>
-          </div>
         </div>
       </section>
 
       <!-- VS COMPUTER — one decision (how hard), two optional ones. Opens with
            whatever was played last, so a returning player is one tap from a
            game: open, Start. -->
-      <section id="screen-cpu" class="screen hidden overlay">
-        <div class="howto-card setup-card cpu-card" role="dialog" aria-label="Play against the computer">
-                    <h2>vs Computer</h2>
-          <div class="nova-stage cpu-nova">
+      <!-- VS COMPUTER — a page of its own, built like Online: Nova up top, then
+           how hard she tries, what you play, the board, and one big key. -->
+      <section id="screen-cpu" class="screen page sub-page hidden cpu-page">
+        <header class="page-head cpu-head">
+          <button id="cpu-close-btn" class="icon-btn page-back" aria-label="Back">
+            <i data-icon="chevron-left"></i>
+          </button>
+          <div class="page-titles"><h1 class="sr-only">Vs computer</h1></div>
+          <div class="page-actions">
+            <div class="cpu-record">
+              <span class="hud-k">Played</span>
+              <b id="cpu-played">0</b>
+            </div>
+          </div>
+        </header>
+        <div class="page-body cpu-body">
+          <div class="deck-title cpu-title">
+            <span class="wm-kicker" aria-hidden="true"><i></i>Solo</span>
+            <h2 class="cpu-word wordmark" data-text="Vs Nova">Vs Nova</h2>
+          </div>
+
+          <div class="nova-stage cpu-nova cpu-hero">
             <div class="nova-pfp"></div>
             <div class="nova-bubble"><span class="nova-name">Nova</span><p class="nova-text">Pick how hard I should try. Fair warning, I talk the whole game.</p></div>
           </div>
 
-          <div class="panel">
-            <div class="field">
-              <div class="field-label">Difficulty</div>
-              <div id="cpu-level-group" class="cpu-levels"></div>
-              <p id="cpu-level-blurb" class="mode-blurb"></p>
-            </div>
-            <div class="field">
-              <div class="field-label">Lattice <span class="field-unit">board</span></div>
-              <div id="cpu-size-group" class="segmented">
-                <button class="segment" data-size="small">9×5</button>
-                <button class="segment active" data-size="medium">11×6</button>
-                <button class="segment" data-size="large">13×7</button>
-              </div>
-            </div>
+          <div class="set-sec">Difficulty</div>
+          <div id="cpu-level-group" class="cpu-levels cpu-keys" role="group" aria-label="Difficulty"></div>
+          <p id="cpu-level-blurb" class="cpu-blurb"></p>
+
+          <div class="set-sec">Mode</div>
+          <div id="cpu-mode-group" class="cpu-modes" role="group" aria-label="Mode"></div>
+          <p id="cpu-mode-blurb" class="cpu-blurb"></p>
+
+          <div class="set-sec">Board</div>
+          <div id="cpu-size-group" class="segmented cpu-seg">
+            <button class="segment" data-size="small">9×5</button>
+            <button class="segment active" data-size="medium">11×6</button>
+            <button class="segment" data-size="large">13×7</button>
           </div>
 
-          <div class="setup-actions">
-            <button id="cpu-start-btn" class="primary-btn">Start</button>
-            <button id="cpu-close-btn" class="ghost-btn">Back</button>
-          </div>
+          <button id="cpu-start-btn" class="cpu-go"><span class="cpu-go-t"><b>Play</b><small id="cpu-go-sub">Normal · Classic</small></span><i data-icon="chevron-right"></i></button>
         </div>
       </section>
 
-      <!-- DAILY BLAST RESULT — the same puzzle for everyone today, a score out
-           of the best possible, and a result built to be pasted into a group
-           chat. -->
+      <!-- LOCAL PLAY — everything that works with no internet: one phone passed
+           round the table, or several phones linked over Wi-Fi or a hotspot.
+           One phone hosts (the room runs on it), the others find it in the
+           list below and tap to join. -->
+      <section id="screen-local" class="screen page sub-page hidden cpu-page local-page">
+        <header class="page-head cpu-head">
+          <button id="local-close-btn" class="icon-btn page-back" aria-label="Back">
+            <i data-icon="chevron-left"></i>
+          </button>
+          <div class="page-titles"><h1 class="sr-only">Local play</h1></div>
+          <div class="page-actions"></div>
+        </header>
+        <div class="page-body cpu-body local-body">
+          <div class="deck-title cpu-title">
+            <span class="wm-kicker" aria-hidden="true"><i></i>Offline</span>
+            <h2 class="cpu-word wordmark" data-text="Local">Local</h2>
+          </div>
+          <p class="local-lede">No internet needed. Share one phone, or link everyone's phones over Wi-Fi or a hotspot.</p>
+
+          <div class="set-sec">One phone</div>
+          <button id="local-pass-btn" class="local-row">
+            <span class="local-ico"><i data-icon="users"></i></span>
+            <span class="local-row-t"><b>Pass &amp; play</b><small>2–10 players take turns on this phone</small></span>
+            <i data-icon="chevron-right"></i>
+          </button>
+
+          <div class="set-sec">Nearby phones</div>
+          <div id="local-nearby" class="local-nearby">
+            <button id="local-host-btn" class="local-row local-host">
+              <span class="local-ico"><i data-icon="radio-tower"></i></span>
+              <span class="local-row-t"><b>Host a game</b><small>Friends join from their own phones</small></span>
+              <i data-icon="chevron-right"></i>
+            </button>
+
+            <div class="local-found-head">
+              <span class="local-live" aria-hidden="true"></span>
+              <span>Games nearby</span>
+            </div>
+            <div id="local-found" class="local-found" aria-live="polite"></div>
+
+            <details class="local-manual">
+              <summary>Join by address</summary>
+              <form id="local-addr-form" class="local-addr">
+                <input id="local-addr" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.43.1" aria-label="Host address" />
+                <button id="local-addr-btn" type="submit" class="mini-btn">Join</button>
+              </form>
+              <p class="local-fine">The host's address is shown in their lobby.</p>
+            </details>
+            <p id="local-error" class="local-error hidden" role="alert"></p>
+          </div>
+          <p id="local-unavail" class="local-unavail hidden">Playing on nearby phones needs the FISSILE Android app. Pass &amp; play works everywhere.</p>
+
+          <div class="set-sec">How to link phones</div>
+          <ol class="local-steps">
+            <li><b>Get on one network.</b> Turn on one phone's hotspot and connect the others to it, or put everyone on the same Wi-Fi.</li>
+            <li><b>One phone hosts.</b> Tap <em>Host a game</em> and wait in the lobby.</li>
+            <li><b>Everyone else joins.</b> Open Local play and tap the game when it appears.</li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- DAILY RESULT — stars, the relay-verified score and global rank, the
+           streak, and the way back in for another try. -->
       <section id="screen-daily" class="screen hidden overlay">
-        <div class="howto-card daily-card" role="dialog" aria-label="Daily Blast result">
-          <div class="win-eyebrow" id="daily-eyebrow">Daily Blast</div>
-          <h2 id="daily-title">Daily Blast</h2>
-          <div class="daily-score">
-            <span id="daily-score-value" class="daily-score-value">×0</span>
-            <span id="daily-score-of" class="daily-score-of">best ×0</span>
+        <div class="howto-card daily-card dr-card" role="dialog" aria-label="Daily result">
+          <div class="win-eyebrow" id="daily-eyebrow">Daily</div>
+          <h2 id="daily-title" class="dr-title">Daily</h2>
+          <div id="daily-stars" class="dr-stars"></div>
+          <div class="dr-score">
+            <span id="daily-score-value" class="dr-score-v">0</span>
+            <span id="daily-score-of" class="dr-score-of">pts</span>
           </div>
-          <div id="daily-tries" class="daily-tries"></div>
-          <p id="daily-verdict" class="daily-verdict"></p>
-          <div class="win-metrics daily-metrics">
-            <div class="win-metric"><span class="mv" id="daily-streak-value">0</span><span class="mk">day streak</span></div>
-            <div class="win-metric"><span class="mv" id="daily-played-value">0</span><span class="mk">played</span></div>
-            <div class="win-metric"><span class="mv" id="daily-perfect-value">0</span><span class="mk">perfect</span></div>
+          <p id="daily-verdict" class="dr-verdict"></p>
+          <div id="dr-rank" class="dr-rank pending"></div>
+          <div class="dr-metrics">
+            <div class="dr-m"><b id="daily-streak-value">0</b><span>day streak</span></div>
+            <div class="dr-m"><b id="daily-played-value">0</b><span>stars total</span></div>
+            <div class="dr-m"><b id="daily-perfect-value">0</b><span>freezes</span></div>
           </div>
-          <p class="daily-next">New puzzle in <span id="daily-countdown">--:--</span></p>
-          <div class="setup-actions">
-            <button id="daily-share-btn" class="primary-btn">Share result</button>
+          <p class="dr-next">Next mission in <span id="daily-countdown">--:--</span></p>
+          <div class="dr-actions">
+            <button id="daily-retry-btn" class="dr-retry hidden"><span>Retry</span><small>2 tries left</small></button>
+            <button id="daily-share-btn" class="ghost-btn">Share</button>
             <button id="daily-close-btn" class="ghost-btn">Done</button>
           </div>
         </div>
@@ -331,8 +475,14 @@
 
       <!-- SETTINGS -->
       <section id="screen-settings" class="screen hidden overlay">
-        <div class="howto-card settings-card" role="dialog" aria-label="Settings">
-          <h2>Settings</h2>
+        <div class="howto-card settings-card set-card" role="dialog" aria-label="Settings">
+          <header class="set-head">
+            <div class="set-titles">
+              <span class="wm-kicker" aria-hidden="true"><i></i>System</span>
+              <h2 class="set-title wordmark" data-text="Settings">Settings</h2>
+            </div>
+            <button id="settings-x" class="set-x" aria-label="Close settings"><i data-icon="x"></i></button>
+          </header>
           <nav class="settings-tabs" role="tablist" aria-label="Settings sections">
             <button class="settings-tab" role="tab" data-settings-tab="sound" aria-controls="settings-pane-sound"><i data-icon="volume-2" class="st-ico"></i><span>Sound</span></button>
             <button class="settings-tab" role="tab" data-settings-tab="graphics" aria-controls="settings-pane-graphics"><i data-icon="monitor-cog" class="st-ico"></i><span>Graphics</span></button>
@@ -342,349 +492,253 @@
           </nav>
           <div class="settings-panes">
           <div id="settings-pane-sound" class="settings-pane" role="tabpanel" data-settings-pane="sound">
-          <h3 class="section-label">Sound &amp; feel</h3>
-          <div class="panel">
-            <div class="field">
-              <div class="field-label">Master <span class="field-unit" id="volume-value">80%</span></div>
-              <input id="volume-range" class="range" type="range" min="0" max="100" step="1" value="80" aria-label="Master volume" />
+            <div class="set-sec">Volume</div>
+            <div class="set-group">
+              <div class="set-row stack"><span class="set-ico"><i data-icon="volume-2"></i></span><span class="set-txt"><b>Master</b><small>Everything, Nova included</small></span><span class="set-val" id="volume-value">80%</span>
+                <input id="volume-range" class="range set-range" type="range" min="0" max="100" step="1" value="80" aria-label="Master volume" />
+              </div>
+              <div class="set-row stack"><span class="set-ico"><i data-icon="music"></i></span><span class="set-txt"><b>Music</b><small>Quieter mid-match · 0 turns it off</small></span><span class="set-val" id="music-value">45%</span>
+                <input id="music-range" class="range set-range" type="range" min="0" max="100" step="1" value="45" aria-label="Music volume" />
+              </div>
             </div>
-
-            <div class="field">
-              <div class="field-label">Music <span class="field-unit" id="music-value">45%</span></div>
-              <input id="music-range" class="range" type="range" min="0" max="100" step="1" value="45" aria-label="Music volume" />
-              <p class="field-note">Plays under the board, quieter mid-match. Zero switches it off rather than leaving it running silently.</p>
+            <div class="set-sec">Switches</div>
+            <div class="set-group">
+              <label class="set-row"><span class="set-ico"><i data-icon="zap"></i></span><span class="set-txt"><b>Game sounds</b><small>Taps, bursts and wins</small></span><input type="checkbox" class="switch" data-settings-sound="fx" /></label>
+              <label class="set-row"><span class="set-ico"><i data-icon="disc-3"></i></span><span class="set-txt"><b>Music</b><small>The soundtrack</small></span><input type="checkbox" class="switch" data-settings-sound="music" /></label>
             </div>
-
-            <div class="field">
-              <label class="sound-row settings-switch"><span class="sound-name">Game sounds</span><input type="checkbox" class="switch" data-settings-sound="fx" /></label>
-              <label class="sound-row settings-switch"><span class="sound-name">Music on</span><input type="checkbox" class="switch" data-settings-sound="music" /></label>
-              <p class="field-note">The speaker button on the home screen and in a match has these switches too, plus Nova's voice.</p>
-            </div>
-          </div>
+            <p class="set-foot">The speaker key on Home and in a match has these too.</p>
           </div>
 
           <div id="settings-pane-graphics" class="settings-pane" role="tabpanel" data-settings-pane="graphics">
-          <h3 class="section-label">Graphics</h3>
-          <div class="panel gfx-panel">
-            <div class="field">
-              <label class="sound-row settings-switch"><span class="sound-ico"><i data-icon="paint-bucket"></i></span><span class="sound-name">Cell colour<small class="sound-sub">Tint a held cell in its owner's colour</small></span><input id="gfx-cellcolor" type="checkbox" class="switch" /></label>
+            <div class="set-sec">Board</div>
+            <div class="set-group">
+              <label class="set-row"><span class="set-ico"><i data-icon="paint-bucket"></i></span><span class="set-txt"><b>Cell colour</b><small>Tint a held cell in its owner's colour</small></span><input id="gfx-cellcolor" type="checkbox" class="switch" /></label>
+              <div class="set-row stack"><span class="set-ico"><i data-icon="smartphone"></i></span><span class="set-txt"><b>Board direction</b><small>Auto turns it to suit the screen</small></span><div id="board-dir-group" class="segmented set-seg"><button class="segment" data-orient="auto">Auto</button><button class="segment" data-orient="portrait">Tall</button><button class="segment" data-orient="landscape">Wide</button></div></div>
             </div>
-
-            <div class="field">
-              <div class="field-label">Board direction</div>
-              <div id="board-dir-group" class="segmented">
-                <button class="segment" data-orient="auto">Auto</button>
-                <button class="segment" data-orient="portrait">Tall</button>
-                <button class="segment" data-orient="landscape">Wide</button>
+            <div class="set-sec">Performance</div>
+            <div class="set-group">
+              <div class="set-row stack"><span class="set-ico"><i data-icon="gauge"></i></span><span class="set-txt"><b>Quality</b><small id="gfx-gpu"></small></span><div id="gfx-preset-group" class="segmented set-seg seg-5"><button class="segment" data-gfx-preset="auto">Auto</button><button class="segment" data-gfx-preset="low">Low</button><button class="segment" data-gfx-preset="medium">Med</button><button class="segment" data-gfx-preset="high">High</button><button class="segment" data-gfx-preset="ultra">Ultra</button></div>
+                <p id="gfx-note" class="set-note"></p>
               </div>
-              <p class="field-note">Works in the middle of a match. Auto turns the board to suit the screen.</p>
+              <div class="set-row stack"><span class="set-ico"><i data-icon="scan"></i></span><span class="set-txt"><b>Resolution</b><small id="gfx-res-px"></small></span><div id="gfx-res-group" class="segmented set-seg"><button class="segment" data-gfx-res="0.5">50%</button><button class="segment" data-gfx-res="0.75">75%</button><button class="segment" data-gfx-res="1">Full</button></div></div>
+              <div class="set-row stack"><span class="set-ico"><i data-icon="activity"></i></span><span class="set-txt"><b>Frame rate</b><small>Max follows your screen · 30 saves battery</small></span><div id="gfx-fps-group" class="segmented set-seg"><button class="segment" data-gfx-fps="30">30</button><button class="segment" data-gfx-fps="60">60</button><button class="segment" data-gfx-fps="120">120</button><button class="segment" data-gfx-fps="0">Max</button></div></div>
             </div>
-
-            <div class="field">
-              <div class="field-label">Quality <span id="gfx-gpu" class="field-unit"></span></div>
-              <div id="gfx-preset-group" class="segmented seg-5">
-                <button class="segment" data-gfx-preset="auto">Auto</button>
-                <button class="segment" data-gfx-preset="low">Low</button>
-                <button class="segment" data-gfx-preset="medium">Med</button>
-                <button class="segment" data-gfx-preset="high">High</button>
-                <button class="segment" data-gfx-preset="ultra">Ultra</button>
-              </div>
-              <p id="gfx-note" class="field-note"></p>
+            <div class="set-sec">Effects</div>
+            <div class="set-group">
+              <div class="set-row"><span class="set-ico"><i data-icon="box"></i></span><span class="set-txt"><b>Anti-aliasing</b><small>Smooth edges</small></span><div id="gfx-aa-group" class="segmented set-seg mini"><button class="segment" data-gfx-aa="0">Off</button><button class="segment" data-gfx-aa="1">On</button></div></div>
+              <div class="set-row"><span class="set-ico"><i data-icon="cloud-moon"></i></span><span class="set-txt"><b>Shadows</b></span><div id="gfx-shadow-group" class="segmented set-seg mini"><button class="segment" data-gfx-shadow="off">Off</button><button class="segment" data-gfx-shadow="soft">Soft</button><button class="segment" data-gfx-shadow="sharp">Sharp</button></div></div>
+              <div class="set-row stack"><span class="set-ico"><i data-icon="circle-dot"></i></span><span class="set-txt"><b>Orb detail</b><small>Glossy and Ultra add reflections</small></span><div id="gfx-orb-group" class="segmented set-seg"><button class="segment" data-gfx-orb="standard">Standard</button><button class="segment" data-gfx-orb="high">Glossy</button><button class="segment" data-gfx-orb="ultra">Ultra</button></div></div>
+              <div class="set-row"><span class="set-ico"><i data-icon="sun"></i></span><span class="set-txt"><b>Glow</b><small>Light under orbs</small></span><div id="gfx-glow-group" class="segmented set-seg mini"><button class="segment" data-gfx-glow="0">Off</button><button class="segment" data-gfx-glow="1">On</button></div></div>
+              <div class="set-row"><span class="set-ico"><i data-icon="sparkles"></i></span><span class="set-txt"><b>Particles</b><small>Sparks per blast</small></span><div id="gfx-particle-group" class="segmented set-seg mini"><button class="segment" data-gfx-particles="low">Low</button><button class="segment" data-gfx-particles="medium">Med</button><button class="segment" data-gfx-particles="high">High</button></div></div>
+              <div class="set-row"><span class="set-ico"><i data-icon="timer"></i></span><span class="set-txt"><b>FPS counter</b><small>Over the board</small></span><div id="gfx-showfps-group" class="segmented set-seg mini"><button class="segment" data-gfx-showfps="0">Off</button><button class="segment" data-gfx-showfps="1">On</button></div></div>
             </div>
-
-            <div class="field">
-              <div class="field-label">Resolution <span id="gfx-res-px" class="field-unit"></span></div>
-              <div id="gfx-res-group" class="segmented">
-                <button class="segment" data-gfx-res="0.5">50%</button>
-                <button class="segment" data-gfx-res="0.75">75%</button>
-                <button class="segment" data-gfx-res="1">Full</button>
-              </div>
-            </div>
-
-            <div class="field">
-              <div class="field-label">Anti-aliasing <span class="field-unit">smooth edges</span></div>
-              <div id="gfx-aa-group" class="segmented">
-                <button class="segment" data-gfx-aa="0">Off</button>
-                <button class="segment" data-gfx-aa="1">On</button>
-              </div>
-            </div>
-
-            <div class="field">
-              <div class="field-label">Shadows</div>
-              <div id="gfx-shadow-group" class="segmented">
-                <button class="segment" data-gfx-shadow="off">Off</button>
-                <button class="segment" data-gfx-shadow="soft">Soft</button>
-                <button class="segment" data-gfx-shadow="sharp">Sharp</button>
-              </div>
-            </div>
-
-            <div class="field">
-              <div class="field-label">Orb detail</div>
-              <div id="gfx-orb-group" class="segmented">
-                <button class="segment" data-gfx-orb="standard">Standard</button>
-                <button class="segment" data-gfx-orb="high">Glossy</button>
-                <button class="segment" data-gfx-orb="ultra">Ultra</button>
-              </div>
-            </div>
-
-            <div class="field">
-              <div class="field-label">Glow <span class="field-unit">light under orbs</span></div>
-              <div id="gfx-glow-group" class="segmented">
-                <button class="segment" data-gfx-glow="0">Off</button>
-                <button class="segment" data-gfx-glow="1">On</button>
-              </div>
-            </div>
-
-            <div class="field">
-              <div class="field-label">Particles <span class="field-unit">sparks per blast</span></div>
-              <div id="gfx-particle-group" class="segmented">
-                <button class="segment" data-gfx-particles="low">Low</button>
-                <button class="segment" data-gfx-particles="medium">Med</button>
-                <button class="segment" data-gfx-particles="high">High</button>
-              </div>
-            </div>
-
-            <div class="field">
-              <div class="field-label">Frame rate</div>
-              <div id="gfx-fps-group" class="segmented">
-                <button class="segment" data-gfx-fps="30">30</button>
-                <button class="segment" data-gfx-fps="60">60</button>
-                <button class="segment" data-gfx-fps="0">Max</button>
-              </div>
-              <p class="field-note">30 saves battery. Max follows your screen — 90 or 120 on fast phones.</p>
-            </div>
-
-            <div class="field">
-              <div class="field-label">FPS counter</div>
-              <div id="gfx-showfps-group" class="segmented">
-                <button class="segment" data-gfx-showfps="0">Off</button>
-                <button class="segment" data-gfx-showfps="1">On</button>
-              </div>
-            </div>
-          </div>
           </div>
 
           <div id="settings-pane-nova" class="settings-pane" role="tabpanel" data-settings-pane="nova">
-          <h3 class="section-label">Nova</h3>
-          <div class="panel">
-            <div class="field">
-              <div class="field-label">Chatter <span class="field-unit">vs computer</span></div>
-              <div id="nova-chatter-group" class="segmented">
-                <button class="segment" data-chatter="lots">Lots</button>
-                <button class="segment" data-chatter="some">Some</button>
-                <button class="segment" data-chatter="off">Off</button>
-              </div>
+            <div class="set-sec">Your guide</div>
+            <div class="set-group">
+              <div class="set-row"><span class="set-ico"><i data-icon="message-circle"></i></span><span class="set-txt"><b>Chatter</b><small>Against the computer</small></span><div id="nova-chatter-group" class="segmented set-seg mini"><button class="segment" data-chatter="lots">Lots</button><button class="segment" data-chatter="some">Some</button><button class="segment" data-chatter="off">Off</button></div></div>
+              <div class="set-row"><span class="set-ico"><i data-icon="audio-lines"></i></span><span class="set-txt"><b>Voice</b><small>Off keeps her lines as text</small></span><div id="nova-voice-group" class="segmented set-seg mini"><button class="segment" data-novavoice="1">On</button><button class="segment" data-novavoice="0">Off</button></div></div>
             </div>
-            <div class="field">
-              <div class="field-label">Voice</div>
-              <div id="nova-voice-group" class="segmented">
-                <button class="segment" data-novavoice="1">On</button>
-                <button class="segment" data-novavoice="0">Off</button>
-              </div>
-              <p class="field-note">Off keeps her lines as text only. She always follows Master volume and mute.</p>
-            </div>
-          </div>
+            <p class="set-foot">Nova always follows Master volume and mute.</p>
           </div>
 
           <div id="settings-pane-chat" class="settings-pane" role="tabpanel" data-settings-pane="chat">
-          <h3 class="section-label">Online chat</h3>
-          <div class="panel">
-            <div class="field">
-              <div class="field-label">Typed chat <span class="field-unit">write your own</span></div>
-              <div id="typed-chat-group" class="segmented">
-                <button class="segment" data-typed="1">On</button>
-                <button class="segment active" data-typed="0">Off</button>
-              </div>
-              <p class="field-note">Off: quick phrases and emoji only, and other players' typed messages stay hidden. On: write your own and see theirs. Messages are filtered, links and numbers are removed, and you can mute or report anyone by tapping their message. You can also switch this from the 💬 button during a match.</p>
+            <div class="set-sec">Online chat</div>
+            <div class="set-group">
+              <div class="set-row"><span class="set-ico"><i data-icon="keyboard"></i></span><span class="set-txt"><b>Typed chat</b><small>Write your own, see theirs</small></span><div id="typed-chat-group" class="segmented set-seg mini"><button class="segment" data-typed="1">On</button><button class="segment active" data-typed="0">Off</button></div></div>
             </div>
-          </div>
+            <ul class="set-points">
+              <li><i data-icon="smile"></i>Off: quick phrases and emoji only; typed messages stay hidden.</li>
+              <li><i data-icon="shield-check"></i>Messages are filtered; links and numbers are removed.</li>
+              <li><i data-icon="flag"></i>Tap anyone's message to mute or report them.</li>
+              <li><i data-icon="message-square"></i>Also on the chat key during a match.</li>
+            </ul>
           </div>
 
           <div id="settings-pane-general" class="settings-pane" role="tabpanel" data-settings-pane="general">
-          <h3 class="section-label">General</h3>
-          <div class="panel">
-            <div class="field">
-              <div class="field-label">Haptics <span class="field-unit">vibration</span></div>
-              <div id="haptics-group" class="segmented">
-                <button class="segment active" data-haptics="1">On</button>
-                <button class="segment" data-haptics="0">Off</button>
-              </div>
-              <p id="haptics-note" class="field-note hidden">This device has no vibration motor, so this setting does nothing here.</p>
+            <div class="set-sec">Feel</div>
+            <div class="set-group">
+              <div class="set-row"><span class="set-ico"><i data-icon="vibrate"></i></span><span class="set-txt"><b>Haptics</b><small>Vibration on taps and bursts</small></span><div id="haptics-group" class="segmented set-seg mini"><button class="segment active" data-haptics="1">On</button><button class="segment" data-haptics="0">Off</button></div></div>
+              <p id="haptics-note" class="set-note hidden">This device has no vibration motor.</p>
+              <div class="set-row"><span class="set-ico"><i data-icon="wind"></i></span><span class="set-txt"><b>Motion</b><small>Less calms menus and transitions</small></span><div id="motion-group" class="segmented set-seg mini"><button class="segment active" data-motion="full">Full</button><button class="segment" data-motion="reduced">Less</button></div></div>
+              <div class="set-row"><span class="set-ico"><i data-icon="clapperboard"></i></span><span class="set-txt"><b>Cinematics</b><small>Bomb drop and victory blast</small></span><div id="intro-group" class="segmented set-seg mini"><button class="segment active" data-intro="1">On</button><button class="segment" data-intro="0">Off</button></div></div>
             </div>
-
-            <div class="field">
-              <div class="field-label">Motion</div>
-              <div id="motion-group" class="segmented">
-                <button class="segment active" data-motion="full">Full</button>
-                <button class="segment" data-motion="reduced">Reduced</button>
-              </div>
-              <p class="field-note">Reduced stops the title screen's board, the screen transitions and the cascade under the result card. Starts from your system setting.</p>
+            <div class="set-sec">Privacy</div>
+            <div class="set-group">
+              <div class="set-row"><span class="set-ico"><i data-icon="chart-no-axes-column"></i></span><span class="set-txt"><b>Diagnostics</b><small id="telemetry-note">Counts and timings only, never names or boards</small></span><div id="telemetry-group" class="segmented set-seg mini"><button class="segment active" data-telemetry="1">On</button><button class="segment" data-telemetry="0">Off</button></div></div>
             </div>
-
-            <div class="field">
-              <div class="field-label">Cinematics</div>
-              <div id="intro-group" class="segmented">
-                <button class="segment active" data-intro="1">On</button>
-                <button class="segment" data-intro="0">Off</button>
-              </div>
-              <p class="field-note">The bomb drop before a match and the blast after a win. Tap Skip to jump ahead. Off while Motion is Reduced.</p>
-            </div>
-
-            <div class="field">
-              <div class="field-label">Diagnostics <span class="field-unit">anonymous</span></div>
-              <div id="telemetry-group" class="segmented">
-                <button class="segment active" data-telemetry="1">On</button>
-                <button class="segment" data-telemetry="0">Off</button>
-              </div>
-              <p id="telemetry-note" class="field-note">Counts and durations only — never your name, room codes or board positions.</p>
-            </div>
-          </div>
-
-          <p class="legal-row">
-            <a href="/feedback.html" target="_blank" rel="noopener">Feedback</a>
-            <span aria-hidden="true">·</span>
-            <a href="/privacy.html" target="_blank" rel="noopener">Privacy</a>
-            <span aria-hidden="true">·</span>
-            <a href="/terms.html" target="_blank" rel="noopener">Terms</a>
-          </p>
+            <nav class="set-links legal-row" aria-label="About">
+              <a href="/feedback.html" target="_blank" rel="noopener"><i data-icon="message-square-heart"></i>Feedback</a>
+              <a href="/privacy.html" target="_blank" rel="noopener"><i data-icon="lock"></i>Privacy</a>
+              <a href="/terms.html" target="_blank" rel="noopener"><i data-icon="file-text"></i>Terms</a>
+            </nav>
           </div>
           </div>
 
-          <button id="settings-close-btn" class="primary-btn">Done</button>
+          <button id="settings-close-btn" class="primary-btn set-done">Done</button>
         </div>
       </section>
 
       <!-- MATCH SETUP — the old menu, one level down. -->
-      <section id="screen-setup" class="screen hidden overlay">
-        <div class="howto-card setup-card" role="dialog" aria-label="Local match setup">
-                    <h2>Play local</h2>
+      <!-- PASS & PLAY — one phone round the table. A page like Vs computer:
+           kicker + wordmark, mode cards, who is playing, the board, and one
+           cyan key held at the bottom. -->
+      <section id="screen-setup" class="screen page sub-page hidden cpu-page setup-page">
+        <header class="page-head cpu-head">
+          <button id="setup-close-btn" class="icon-btn page-back" aria-label="Back">
+            <i data-icon="chevron-left"></i>
+          </button>
+          <div class="page-titles"><h1 class="sr-only">Pass and play</h1></div>
+          <div class="page-actions"></div>
+        </header>
+        <div class="page-body cpu-body">
+          <div class="deck-title cpu-title">
+            <span class="wm-kicker" aria-hidden="true"><i></i>One phone</span>
+            <h2 class="cpu-word wordmark" data-text="Pass &amp; play">Pass &amp; play</h2>
+          </div>
 
-          <div class="panel">
-            <div class="field">
-              <div class="field-label">Mode</div>
-              <div id="mode-group" class="mode-grid"></div>
-              <p id="mode-blurb" class="field-note"></p>
-              <div class="preview-row">
-                <div id="mode-preview" class="mode-preview"></div>
-                <div class="preview-side">
-                  <p id="mode-caption" class="preview-caption"></p>
-                  <ul id="mode-legend" class="preview-legend hidden">
-                    <li><span class="key key-catalyst"></span>catalyst — goes critical a particle early</li>
-                    <li><span class="key key-damper"></span>damper — holds one particle more</li>
-                    <li><span class="key key-void"></span>dead site — off the lattice entirely</li>
-                  </ul>
-                </div>
-              </div>
+          <div class="set-sec">Mode</div>
+          <div id="mode-group" class="cpu-modes" role="group" aria-label="Mode"></div>
+          <p id="mode-blurb" class="cpu-blurb"></p>
+          <div class="preview-row setup-preview">
+            <div id="mode-preview" class="mode-preview"></div>
+            <div class="preview-side">
+              <p id="mode-caption" class="preview-caption"></p>
+              <ul id="mode-legend" class="preview-legend hidden">
+                <li><span class="key key-catalyst"></span>catalyst — goes critical a particle early</li>
+                <li><span class="key key-damper"></span>damper — holds one particle more</li>
+                <li><span class="key key-void"></span>dead site — off the lattice entirely</li>
+              </ul>
             </div>
+          </div>
 
-            <div class="field" id="players-field">
-              <div class="field-label">Players <span class="field-unit">tap a name to change it</span></div>
-              <div class="stepper">
+          <div id="players-field" class="setup-players">
+            <div class="set-sec">Players</div>
+            <div class="setup-count">
+              <div class="setup-count-t"><b>Seats</b><small>Tap a dot for its colour</small></div>
+              <div class="stepper key-stepper">
                 <button id="players-minus" class="stepper-btn" aria-label="Fewer players">−</button>
                 <div id="players-count" class="stepper-value">2</div>
                 <button id="players-plus" class="stepper-btn" aria-label="More players">+</button>
               </div>
-              <div id="player-roster" class="roster"></div>
-              <p id="players-note" class="field-note hidden"></p>
             </div>
+            <div id="player-roster" class="roster"></div>
+            <p id="players-note" class="cpu-blurb hidden"></p>
+          </div>
 
-            <div class="field">
-              <div class="field-label">Lattice <span class="field-unit">board</span></div>
-              <div id="board-size-group" class="segmented seg-4">
-                <button class="segment" data-size="small">9×5</button>
-                <button class="segment active" data-size="medium">11×6</button>
-                <button class="segment" data-size="large">13×7</button>
-                <button class="segment" data-size="custom">Custom</button>
-              </div>
-              <div id="orientation-group" class="segmented" style="margin-top:8px" aria-label="Board direction">
-                <button class="segment active" data-orient="auto">Auto</button>
-                <button class="segment" data-orient="portrait">Tall</button>
-                <button class="segment" data-orient="landscape">Wide</button>
-              </div>
-              <p class="field-note">Auto turns the board to suit the screen, even mid-match. Tall and Wide keep it that way round.</p>
-              <div id="custom-board" class="custom-board hidden">
-                <div class="custom-dim">
-                  <span class="custom-dim-label">Rows</span>
-                  <div class="stepper">
+          <div class="set-sec">Board</div>
+          <div id="board-size-group" class="segmented seg-4 cpu-seg">
+            <button class="segment" data-size="small">9×5</button>
+            <button class="segment active" data-size="medium">11×6</button>
+            <button class="segment" data-size="large">13×7</button>
+            <button class="segment" data-size="custom">Custom</button>
+          </div>
+          <div id="custom-board" class="custom-board hidden">
+            <div class="custom-dim">
+              <span class="custom-dim-label">Rows</span>
+              <div class="stepper">
                     <button class="stepper-btn" data-dim="rows" data-step="-1" aria-label="Fewer rows">−</button>
                     <div id="custom-rows" class="stepper-value">11</div>
                     <button class="stepper-btn" data-dim="rows" data-step="1" aria-label="More rows">+</button>
                   </div>
-                </div>
-                <div class="custom-dim">
-                  <span class="custom-dim-label">Columns</span>
-                  <div class="stepper">
+            </div>
+            <div class="custom-dim">
+              <span class="custom-dim-label">Columns</span>
+              <div class="stepper">
                     <button class="stepper-btn" data-dim="cols" data-step="-1" aria-label="Fewer columns">−</button>
                     <div id="custom-cols" class="stepper-value">6</div>
                     <button class="stepper-btn" data-dim="cols" data-step="1" aria-label="More columns">+</button>
                   </div>
-                </div>
-                <button id="custom-fit" type="button" class="ghost-btn small-btn custom-fit">Fit to screen</button>
-                <p id="custom-note" class="field-note"></p>
-              </div>
             </div>
-
-
+            <button id="custom-fit" type="button" class="ghost-btn small-btn custom-fit">Fit to screen</button>
+            <p id="custom-note" class="cpu-blurb"></p>
           </div>
-
-          <div class="setup-actions">
-            <button id="setup-start-btn" class="primary-btn">Start reaction</button>
-            <button id="setup-close-btn" class="ghost-btn">Back</button>
+          <div class="set-sec">Direction</div>
+          <div id="orientation-group" class="segmented cpu-seg" aria-label="Board direction">
+            <button class="segment active" data-orient="auto">Auto</button>
+            <button class="segment" data-orient="portrait">Tall</button>
+            <button class="segment" data-orient="landscape">Wide</button>
           </div>
+          <p class="cpu-blurb">Auto turns the board to suit the screen, even mid-match. Tall and Wide keep it that way round.</p>
+
+          <button id="setup-start-btn" class="cpu-go"><span class="cpu-go-t"><b>Start</b><small id="setup-go-sub">2 players · Classic</small></span><i data-icon="chevron-right"></i></button>
         </div>
       </section>
 
-      <!-- ONLINE — your rank and the ranked queue, then a room with friends,
-           then the rooms anyone can join. -->
-      <section id="screen-online" class="screen page tab-page hidden">
-        <header class="page-head">
-          <div class="page-titles">
-            <h1 class="page-title">Online</h1>
-          </div>
+      <!-- ONLINE — the command deck: who you are, then four numbered tiles:
+           ranked, a private room, join by code, and the rooms anyone can join. -->
+      <section id="screen-online" class="screen page tab-page hidden online-deck">
+        <header class="page-head deck-head">
+          <div id="account-strip" class="deck-me hidden"></div>
+          <p id="account-offline" class="deck-offline hidden">Offline · rank and friend code arrive once the server is reachable</p>
           <div class="page-actions">
-            <span id="online-presence" class="page-pill"><span class="dot-live"></span> <span id="online-presence-n">—</span> <span class="pill-k">online</span></span>
+            <div id="online-presence" class="deck-presence">
+              <span class="hud-k">Live now</span>
+              <b><span class="dot-live"></span><span id="online-presence-n">—</span></b>
+            </div>
           </div>
         </header>
-        <div class="page-body cols-2">
-          <div class="panel">
-            <div id="account-strip" class="account-strip hidden"></div>
-            <p id="account-offline" class="field-note hidden">
-              Offline — your rank and friend code arrive once the server is reachable.
-            </p>
-
-            <div class="field hidden" id="name-field">
-              <div class="field-label">Your name <span class="field-unit">saved on this device</span></div>
-              <div class="join-row">
-                <input id="name-input" class="text-input" maxlength="16" placeholder="Your name" autocomplete="off" />
-                <button id="name-save-btn" class="ghost-btn small-btn">Save</button>
-              </div>
-              <p id="name-note" class="field-note"></p>
+        <div class="page-body deck-body">
+          <div class="field hidden" id="name-field">
+            <div class="field-label">Your name <span class="field-unit">saved on this device</span></div>
+            <div class="join-row">
+              <input id="name-input" class="text-input" maxlength="16" placeholder="Your name" autocomplete="off" />
+              <button id="name-save-btn" class="ghost-btn small-btn">Save</button>
             </div>
-
-            <div id="invite-inbox" class="invite-inbox hidden"></div>
-
-            <button id="open-ranked-btn" class="primary-btn btn-with-icon"><i data-icon="trophy"></i>Ranked match</button>
+            <p id="name-note" class="field-note"></p>
           </div>
 
-          <section class="page-section">
-            <h2 class="section-label">Play with a friend <span class="field-unit">private room</span></h2>
-            <div class="panel">
-              <button id="create-room-btn" class="ghost-btn wide-btn btn-with-icon"><i data-icon="plus"></i>Create a private room</button>
-              <div class="join-row">
-                <input id="join-code-input" class="text-input code-input" maxlength="5" placeholder="CODE" autocapitalize="characters" autocomplete="off" />
-                <button id="join-room-btn" class="ghost-btn small-btn">Join</button>
-              </div>
-              <div id="online-error" class="online-error hidden" role="alert"></div>
-              <p class="field-note">Private rooms never appear in a public list and never affect anyone's rank points.</p>
-            </div>
-          </section>
+          <div id="invite-inbox" class="invite-inbox hidden"></div>
 
-          <section class="page-section span-2">
-            <h2 class="section-label">Open rooms <button id="rooms-refresh-btn" class="link-btn section-action btn-with-icon"><i data-icon="refresh-cw"></i>Refresh</button></h2>
-            <div class="panel">
-              <div id="rooms-list" class="rooms-list"></div>
+          <div class="deck-title">
+            <span class="wm-kicker" aria-hidden="true"><i></i>Multiplayer</span>
+            <h1 class="deck-word wordmark" data-text="Online">Online</h1>
+          </div>
+
+          <div class="deck-grid">
+            <button id="open-ranked-btn" class="deck-key span-2" style="--edge: #3ad9ff">
+              <span class="deck-tile deck-ranked"><span class="deck-in">
+                <img class="deck-orbs deck-orbs-live" src="/ui/ranked-orbs-loop.webp" alt="" width="210" height="198" decoding="async" />
+                <img class="deck-orbs deck-orbs-still" src="/ui/ranked-orbs.webp" alt="" width="210" height="198" decoding="async" loading="lazy" />
+                <span class="deck-name">Ranked match</span>
+                <span class="deck-desc">Finish higher, earn more points</span>
+                <span id="deck-modes" class="deck-modes"></span>
+                <span class="deck-play">Play<i data-icon="chevron-right"></i></span>
+              </span></span>
+            </button>
+
+            <div class="deck-tile deck-half">
+              <div class="deck-in">
+                <h2 class="deck-name small">Private room</h2>
+                <span id="deck-crew" class="deck-desc deck-half-desc">Friends only</span>
+                <button id="create-room-btn" class="deck-btn"><i data-icon="plus"></i>Create</button>
+              </div>
             </div>
-          </section>
+
+            <div class="deck-tile deck-half">
+              <div class="deck-in">
+                <h2 class="deck-name small">Join room</h2>
+                <input id="join-code-input" class="deck-code" maxlength="5" placeholder="·····" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="Room code" />
+                <button id="join-room-btn" class="deck-btn">Join</button>
+              </div>
+            </div>
+
+            <div id="online-error" class="online-error span-2 hidden" role="alert"></div>
+
+            <div class="deck-rooms span-2">
+              <div class="deck-rooms-in">
+                <div class="deck-rooms-top">
+                  <h2 class="deck-rooms-h">Open rooms</h2>
+                  <span class="deck-rooms-live"><span class="dot-live"></span><span id="rooms-live-n">—</span> live
+                    <button id="rooms-refresh-btn" class="deck-refresh" aria-label="Refresh rooms"><i data-icon="refresh-cw"></i></button>
+                  </span>
+                </div>
+                <div id="rooms-list" class="rooms-list deck-rooms-list"></div>
+              </div>
+            </div>
+          </div>
+
         </div>
       </section>
 
@@ -695,201 +749,212 @@
            one action, and it has a live state of its own to occupy the
            screen while searching. Folded into the hub it was simply the
            tallest thing there, permanently open. -->
-      <section id="screen-ranked" class="screen page sub-page hidden">
-        <header class="page-head">
+      <!-- RANKED — your rank first, then the three choices that set what a
+           win is worth (lobby size, mode, board), the rewards for exactly
+           that, and one key. -->
+      <section id="screen-ranked" class="screen page sub-page hidden rk-page">
+        <header class="page-head rk-head">
           <button id="ranked-back-btn" class="icon-btn page-back" aria-label="Back">
             <i data-icon="chevron-left"></i>
           </button>
-          <div class="page-titles">
-            <h1 class="page-title">Ranked match</h1>
-            <span class="page-sub">Finish higher, earn more points</span>
+          <div class="page-titles"><h1 class="sr-only">Ranked match</h1></div>
+          <div class="page-actions">
+            <div id="presence-strip" class="presence-strip rk-live"></div>
           </div>
         </header>
-        <div class="page-body">
+        <div class="page-body rk-body">
+          <div class="deck-title rk-title">
+            <span class="wm-kicker" aria-hidden="true"><i></i>Competitive</span>
+            <h2 class="rk-word wordmark" data-text="Ranked">Ranked</h2>
+          </div>
 
-          <div class="panel">
-            <div class="field">
-              <div class="field-label">Players</div>
-              <div id="quick-players-group" class="segmented seg-3 players-seg">
-                <button class="segment active" data-players="2"><span>1v1</span><small class="seg-count" data-count="2"></small></button>
-                <button class="segment" data-players="3"><span>3 players</span><small class="seg-count" data-count="3"></small></button>
-                <button class="segment" data-players="4"><span>4 players</span><small class="seg-count" data-count="4"></small></button>
-              </div>
-              <div id="quick-points" class="points-table" aria-label="Points by finishing place"></div>
-            </div>
-            <div class="field">
-              <div class="field-label">Mode</div>
-              <div id="quick-mode-group" class="mode-grid"></div>
-              <div class="field-label" style="margin-top:10px">Board</div>
-              <div id="quick-size-group" class="segmented seg-4">
-                <button class="segment active" data-size="auto">Auto</button>
-                <button class="segment" data-size="small">9×5</button>
-                <button class="segment" data-size="medium">11×6</button>
-                <button class="segment" data-size="large">13×7</button>
-              </div>
+          <div id="rk-card" class="rk-card"></div>
 
-              <!-- The board you are queueing for, drawn from the same generator
-                   the match itself uses. Ranked is the one place you cannot
-                   change your mind after seeing it, so seeing it first matters
-                   more here than in local setup. -->
-              <p id="quick-mode-blurb" class="field-note"></p>
-              <div class="preview-row">
-                <div id="quick-preview" class="mode-preview"></div>
-                <div class="preview-side">
-                  <p id="quick-caption" class="preview-caption"></p>
-                  <ul id="quick-legend" class="preview-legend hidden">
-                    <li><span class="key key-catalyst"></span>catalyst — goes critical a particle early</li>
-                    <li><span class="key key-damper"></span>damper — holds one particle more</li>
-                    <li><span class="key key-void"></span>dead site — off the lattice entirely</li>
-                  </ul>
-                </div>
-              </div>
+          <div class="set-sec">Lobby</div>
+          <div id="quick-players-group" class="rk-lobby" role="group" aria-label="Players in the match"></div>
+          <p id="rk-lobby-note" class="cpu-blurb"></p>
+
+          <div class="set-sec">Mode</div>
+          <div id="quick-mode-group" class="rk-modes" role="group" aria-label="Mode"></div>
+          <p id="quick-mode-blurb" class="cpu-blurb"></p>
+
+          <div class="set-sec">Rewards</div>
+          <div class="rk-rewards">
+            <div id="quick-points" class="rk-points" aria-label="Points by finishing place"></div>
+            <p id="rk-reward-note" class="rk-reward-note"></p>
+          </div>
+
+          <div class="set-sec">Board</div>
+          <div id="quick-size-group" class="segmented cpu-seg rk-seg">
+            <button class="segment active" data-size="auto">Auto</button>
+            <button class="segment" data-size="small">9×5</button>
+            <button class="segment" data-size="medium">11×6</button>
+            <button class="segment" data-size="large">13×7</button>
+          </div>
+          <!-- The board you are queueing for, drawn by the same generator the
+               match uses: once matched there is no changing your mind. -->
+          <div class="preview-row rk-preview">
+            <div id="quick-preview" class="mode-preview"></div>
+            <div class="preview-side">
+              <p id="quick-caption" class="preview-caption"></p>
+              <ul id="quick-legend" class="preview-legend hidden">
+                <li><span class="key key-catalyst"></span>catalyst — goes critical a particle early</li>
+                <li><span class="key key-damper"></span>damper — holds one particle more</li>
+                <li><span class="key key-void"></span>dead site — off the lattice entirely</li>
+              </ul>
             </div>
-            <button id="quick-match-btn" class="primary-btn">Find a match</button>
-            <div id="quick-status" class="quick-status hidden">
+          </div>
+
+          <div id="quick-fallback" class="quick-fallback hidden">
+            <p id="quick-fallback-msg" class="field-note"></p>
+            <button id="quick-fallback-btn" class="ghost-btn wide-btn">Play a practice opponent</button>
+          </div>
+          <p id="rk-foot" class="rk-foot"></p>
+
+          <div class="rk-dock">
+            <div id="quick-status" class="rk-status hidden">
               <span class="spin"></span>
               <span id="quick-status-text">Searching…</span>
               <button id="quick-cancel-btn" class="link-btn">Cancel</button>
             </div>
-            <div id="quick-fallback" class="quick-fallback hidden">
-              <p id="quick-fallback-msg" class="field-note"></p>
-              <button id="quick-fallback-btn" class="ghost-btn wide-btn">Play a practice opponent</button>
-            </div>
-            <p class="field-note">Ranked rooms are private: you are matched with players searching for the same mode and player count. Auto takes any board size, so you find a match faster. Leaving a ranked match, or missing three turns, costs 30 points.</p>
-            <div id="presence-strip" class="presence-strip"></div>
+            <button id="quick-match-btn" class="cpu-go rk-go"><span class="cpu-go-t"><b>Find match</b><small id="rk-go-sub">1v1 · Classic</small></span><i data-icon="chevron-right"></i></button>
           </div>
         </div>
       </section>
 
 
-      <section id="screen-lobby" class="screen page sub-page hidden">
-        <header class="page-head">
+      <!-- ROOM — the lobby of an online room or a Wi-Fi game. Same page either
+           way: who is in, what will be played, your colour, the host's
+           settings, and the one cyan key at the bottom. -->
+      <section id="screen-lobby" class="screen page sub-page hidden cpu-page lobby-page">
+        <header class="page-head cpu-head">
           <button id="lobby-back-btn" class="icon-btn page-back" aria-label="Leave room">
             <i data-icon="chevron-left"></i>
           </button>
-          <div class="page-titles">
-            <h1 class="page-title">Room</h1>
-          </div>
+          <div class="page-titles"><h1 class="sr-only">Room</h1></div>
+          <div class="page-actions"></div>
         </header>
-        <div class="page-body">
-          <div class="logo-wrap lobby-code">
-            <p class="tagline">room code</p>
-            <button id="room-code-btn" class="room-code" title="Tap to share the invite link">-----</button>
-            <p id="lobby-hint" class="tagline lobby-hint">tap to share the invite link</p>
+        <div class="page-body cpu-body">
+          <div class="deck-title cpu-title">
+            <span id="lobby-kicker" class="wm-kicker" aria-hidden="true"><i></i>Online</span>
+            <h2 id="lobby-title" class="cpu-word wordmark" data-text="Room">Room</h2>
           </div>
 
-          <div class="panel">
-            <div class="field">
-              <div class="field-label">Players <span id="lobby-count" class="field-unit"></span></div>
-              <div id="lobby-players" class="lobby-players"></div>
-            </div>
+          <div class="lobby-code-card">
+            <span id="lobby-code-label" class="lobby-code-k">Room code</span>
+            <button id="room-code-btn" class="room-code" title="Tap to share the invite link">-----</button>
+            <p id="lobby-hint" class="lobby-hint">tap to share the invite link</p>
+          </div>
 
-            <div class="field" id="lobby-summary-field">
-              <div class="field-label">This match</div>
-              <div class="preview-row">
-                <div id="lobby-preview" class="mode-preview"></div>
-                <div class="preview-side"><p id="lobby-summary" class="preview-caption"></p></div>
-              </div>
-            </div>
+          <div class="set-sec">Players <span id="lobby-count" class="field-unit"></span></div>
+          <div id="lobby-players" class="lobby-players"></div>
 
-            <div class="field">
-              <div class="field-label">Your colour</div>
-              <div id="lobby-color-picker" class="swatch-row"></div>
+          <div class="field" id="lobby-summary-field">
+            <div class="set-sec">This match</div>
+            <div class="preview-row setup-preview">
+              <div id="lobby-preview" class="mode-preview"></div>
+              <div class="preview-side"><p id="lobby-summary" class="preview-caption"></p></div>
             </div>
+          </div>
 
-            <div class="field" id="lobby-visibility-field">
-              <div class="field-label">Visibility</div>
-              <div id="lobby-visibility-group" class="segmented">
-                <button class="segment active" data-public="0">Private</button>
-                <button class="segment" data-public="1">Listed publicly</button>
-              </div>
-              <p class="field-note">Listed rooms appear under Open rooms for anyone to join. Private rooms need the code.</p>
+          <div class="field">
+            <div class="set-sec">Your colour</div>
+            <div id="lobby-color-picker" class="swatch-row"></div>
+          </div>
+
+          <div class="field" id="lobby-visibility-field">
+            <div class="set-sec">Visibility</div>
+            <div id="lobby-visibility-group" class="segmented cpu-seg">
+              <button class="segment active" data-public="0">Private</button>
+              <button class="segment" data-public="1">Listed publicly</button>
             </div>
+            <p class="cpu-blurb">Listed rooms appear under Open rooms for anyone to join. Private rooms need the code.</p>
+          </div>
 
-            <div id="lobby-host-controls">
-              <div class="field" data-room-option>
-                <div class="field-label">Room size <span class="field-unit">most players</span></div>
-                <div class="stepper">
+          <div id="lobby-host-controls">
+            <div class="field" data-room-option>
+              <div class="set-sec">Room size</div>
+              <div class="setup-count">
+                <div class="setup-count-t"><b>Most players</b><small>Who can join this room</small></div>
+                <div class="stepper key-stepper">
                   <button id="lobby-max-minus" class="stepper-btn" aria-label="Fewer players">−</button>
                   <div id="lobby-max" class="stepper-value">6</div>
                   <button id="lobby-max-plus" class="stepper-btn" aria-label="More players">+</button>
                 </div>
               </div>
-              <div class="field">
-                <div class="field-label">Mode</div>
-                <div id="lobby-mode-group" class="mode-grid"></div>
-                <p id="lobby-mode-blurb" class="field-note"></p>
+            </div>
+            <div class="field">
+              <div class="set-sec">Mode</div>
+              <div id="lobby-mode-group" class="cpu-modes" role="group" aria-label="Mode"></div>
+              <p id="lobby-mode-blurb" class="cpu-blurb"></p>
+            </div>
+            <div class="field">
+              <div class="set-sec">Board</div>
+              <div id="lobby-board-size-group" class="segmented cpu-seg">
+                <button class="segment" data-size="small">9×5</button>
+                <button class="segment active" data-size="medium">11×6</button>
+                <button class="segment" data-size="large">13×7</button>
+                <button class="segment" data-size="custom" data-room-option>Custom</button>
               </div>
-              <div class="field">
-                <div class="field-label">Lattice <span class="field-unit">board</span></div>
-                <div id="lobby-board-size-group" class="segmented">
-                  <button class="segment" data-size="small">9×5</button>
-                  <button class="segment active" data-size="medium">11×6</button>
-                  <button class="segment" data-size="large">13×7</button>
-                  <button class="segment" data-size="custom" data-room-option>Custom</button>
-                </div>
-                <div id="lobby-custom" class="custom-board hidden">
-                  <div class="custom-dim">
-                    <span class="custom-dim-label">Rows</span>
-                    <div class="stepper">
-                      <button class="stepper-btn" data-dim="rows" data-step="-1" aria-label="Fewer rows">−</button>
-                      <div id="lobby-rows" class="stepper-value">11</div>
-                      <button class="stepper-btn" data-dim="rows" data-step="1" aria-label="More rows">+</button>
-                    </div>
+              <div id="lobby-custom" class="custom-board hidden">
+                <div class="custom-dim">
+                  <span class="custom-dim-label">Rows</span>
+                  <div class="stepper">
+                    <button class="stepper-btn" data-dim="rows" data-step="-1" aria-label="Fewer rows">−</button>
+                    <div id="lobby-rows" class="stepper-value">11</div>
+                    <button class="stepper-btn" data-dim="rows" data-step="1" aria-label="More rows">+</button>
                   </div>
-                  <div class="custom-dim">
-                    <span class="custom-dim-label">Columns</span>
-                    <div class="stepper">
-                      <button class="stepper-btn" data-dim="cols" data-step="-1" aria-label="Fewer columns">−</button>
-                      <div id="lobby-cols" class="stepper-value">6</div>
-                      <button class="stepper-btn" data-dim="cols" data-step="1" aria-label="More columns">+</button>
-                    </div>
+                </div>
+                <div class="custom-dim">
+                  <span class="custom-dim-label">Columns</span>
+                  <div class="stepper">
+                    <button class="stepper-btn" data-dim="cols" data-step="-1" aria-label="Fewer columns">−</button>
+                    <div id="lobby-cols" class="stepper-value">6</div>
+                    <button class="stepper-btn" data-dim="cols" data-step="1" aria-label="More columns">+</button>
                   </div>
-                  <button id="lobby-fit" type="button" class="ghost-btn small-btn custom-fit">Best size for this room</button>
-                  <p class="field-note">Sizes are limited to what everyone can tap, even on a small phone.</p>
                 </div>
+                <button id="lobby-fit" type="button" class="ghost-btn small-btn custom-fit">Best size for this room</button>
+                <p class="cpu-blurb">Sizes are limited to what everyone can tap, even on a small phone.</p>
               </div>
-              <div class="field hidden" id="lobby-wins-field">
-                <div class="field-label">Tournament <span class="field-unit">wins needed</span></div>
-                <div id="lobby-wins-group" class="segmented">
-                  <button class="segment" data-wins="2">First to 2</button>
-                  <button class="segment active" data-wins="3">First to 3</button>
-                  <button class="segment" data-wins="4">First to 4</button>
-                </div>
-                <p class="field-note">Each game starts by itself after the last, and a different player goes first.</p>
+            </div>
+            <div class="field hidden" id="lobby-wins-field">
+              <div class="set-sec">Tournament</div>
+              <div id="lobby-wins-group" class="segmented cpu-seg">
+                <button class="segment" data-wins="2">First to 2</button>
+                <button class="segment active" data-wins="3">First to 3</button>
+                <button class="segment" data-wins="4">First to 4</button>
               </div>
-              <div class="field" data-room-option>
-                <div class="field-label">Turn time <span id="lobby-turn-unit" class="field-unit">seconds</span></div>
-                <div id="lobby-turn-group" class="segmented">
-                  <button class="segment" data-turn="10">10</button>
-                  <button class="segment active" data-turn="20">20</button>
-                  <button class="segment" data-turn="30">30</button>
-                  <button class="segment" data-turn="60">60</button>
-                </div>
+              <p class="cpu-blurb">Each game starts by itself after the last, and a different player goes first.</p>
+            </div>
+            <div class="field" data-room-option>
+              <div class="set-sec">Turn time <span id="lobby-turn-unit" class="field-unit">seconds</span></div>
+              <div id="lobby-turn-group" class="segmented cpu-seg">
+                <button class="segment" data-turn="10">10</button>
+                <button class="segment active" data-turn="20">20</button>
+                <button class="segment" data-turn="30">30</button>
+                <button class="segment" data-turn="60">60</button>
               </div>
             </div>
           </div>
 
           <div class="field">
-            <div class="field-label">Board direction <span class="field-unit">on your screen only</span></div>
-            <div id="lobby-orientation-group" class="segmented">
+            <div class="set-sec">Direction <span class="field-unit">your screen only</span></div>
+            <div id="lobby-orientation-group" class="segmented cpu-seg">
               <button class="segment" data-orient="auto">Auto</button>
               <button class="segment" data-orient="portrait">Tall</button>
               <button class="segment" data-orient="landscape">Wide</button>
             </div>
           </div>
 
-          <!-- INVITE A FRIEND — the room already has a shareable code, but
-               sending it means leaving the game to find the person. This puts
-               the people you have already added one tap away. -->
+          <!-- INVITE A FRIEND — the people already on your list, one tap away. -->
           <div class="field" id="lobby-invite-field">
-            <div class="field-label">Invite a friend <span class="field-unit">straight into this room</span></div>
+            <div class="set-sec">Invite a friend</div>
             <div id="lobby-invite-list" class="invite-list"></div>
           </div>
 
-          <button id="lobby-start-btn" class="primary-btn">Start reaction</button>
-          <p id="lobby-start-hint" class="field-note lobby-start-hint hidden" role="status"></p>
-          <p id="lobby-wait-msg" class="tagline lobby-hint hidden">waiting for host…</p>
+          <p id="lobby-start-hint" class="cpu-blurb lobby-start-hint hidden" role="status"></p>
+          <p id="lobby-wait-msg" class="lobby-wait hidden"><span class="local-live" aria-hidden="true"></span>Waiting for the host to start</p>
+          <button id="lobby-start-btn" class="cpu-go lobby-go">Start reaction</button>
         </div>
       </section>
 
@@ -925,7 +990,6 @@
           <div id="power-slots" class="power-slots" role="group" aria-label="Your powers"></div>
           <div id="power-info" class="power-info"></div>
         </div>
-        <div id="player-tray" class="player-tray" aria-label="Players"></div>
         <div id="nova-dock" class="nova-stage nova-dock nova-quiet" aria-live="polite">
           <div class="nova-pfp"></div>
           <div class="nova-bubble">
@@ -934,15 +998,21 @@
             <div id="lesson-actions" class="lesson-actions hidden"></div>
           </div>
         </div>
-        <div id="taunt-bar" class="taunt-bar hidden">
-          <button id="taunt-toggle" class="taunt-toggle" aria-label="Send a reaction" aria-expanded="false">😀</button>
-          <!-- Quick chat sits beside the reactions rather than inside them:
-               one is punctuation, the other is a sentence, and they carry
-               separate cooldowns. Phrases are a fixed list — see
-               src/net/taunts.ts for why there is no text field here. -->
-          <button id="chat-toggle" class="taunt-toggle" aria-label="Send a message" aria-expanded="false"><i data-icon="message-circle"></i></button>
-          <div id="taunt-palette" class="taunt-palette hidden"></div>
-          <div id="chat-palette" class="chat-palette hidden" role="group" aria-label="Quick chat"></div>
+        <!-- The bottom dock: every seat as one slim row of faces, with the
+             online reaction and chat buttons beside it, all on one line so the
+             board keeps the height. -->
+        <div id="game-dock" class="game-dock">
+          <div id="player-tray" class="player-tray" aria-label="Players"></div>
+          <div id="taunt-bar" class="taunt-bar hidden">
+            <button id="taunt-toggle" class="taunt-toggle" aria-label="Send a reaction" aria-expanded="false">😀</button>
+            <!-- Quick chat sits beside the reactions rather than inside them:
+                 one is punctuation, the other is a sentence, and they carry
+                 separate cooldowns. Phrases are a fixed list — see
+                 src/net/taunts.ts for why there is no text field here. -->
+            <button id="chat-toggle" class="taunt-toggle" aria-label="Send a message" aria-expanded="false"><i data-icon="message-circle"></i></button>
+            <div id="taunt-palette" class="taunt-palette hidden"></div>
+            <div id="chat-palette" class="chat-palette hidden" role="group" aria-label="Quick chat"></div>
+          </div>
         </div>
       </section>
 
@@ -978,23 +1048,32 @@
       </section>
 
       <!-- RANKS — world and friends standings, and adding friends. -->
-      <section id="screen-boards" class="screen page tab-page hidden">
-        <header class="page-head">
+      <section id="screen-boards" class="screen page tab-page hidden ranks-page">
+        <header class="page-head ranks-head">
           <div class="page-titles">
-            <h1 class="page-title">Ranks</h1>
+            <span class="wm-kicker" aria-hidden="true"><i></i>Ranked ladder</span>
+            <h1 class="page-title wordmark" data-text="Ranks">Ranks</h1>
           </div>
+          <div class="ranks-world"><span class="hud-k">World</span><b id="ranks-world-n">—</b></div>
         </header>
-        <div class="page-body boards-card">
-          <div id="rank-hero" class="rank-hero"></div>
-          <div id="rank-ladder" class="rank-ladder" aria-label="Rank tiers"></div>
-
-          <div id="board-tabs" class="segmented">
-            <button class="segment active" data-board="world">World</button>
-            <button class="segment" data-board="friends">Friends</button>
+        <div class="page-body boards-card ranks-body">
+          <div id="rank-hero" class="rank-stage"></div>
+          <div id="rank-prog" class="rank-prog"></div>
+          <div class="rank-track-wrap">
+            <div id="rank-ladder" class="rank-tiers" aria-label="Rank tiers"></div>
+            <p id="rank-track-cap" class="rank-cap" aria-live="polite"></p>
           </div>
 
-          <div class="panel board-panel">
-            <div id="board-rows" class="board-rows"></div>
+          <div class="rank-board">
+            <div class="rank-board-in">
+              <div id="board-tabs" class="segmented rank-seg">
+                <button class="segment active" data-board="world">World</button>
+                <button class="segment" data-board="friends">Friends</button>
+              </div>
+              <div class="panel board-panel">
+                <div id="board-rows" class="board-rows"></div>
+              </div>
+            </div>
           </div>
 
           <div id="friend-tools" class="field hidden">

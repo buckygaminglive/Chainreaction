@@ -60,6 +60,20 @@ export const ORB_SEGMENTS: Record<OrbDetail, [number, number]> = {
   ultra: [48, 32],
 };
 
+/**
+ * The sphere the shadow pass draws for an orb, per shadow level. Nobody sees
+ * this one directly: it only writes into the shadow map, where an orb covers
+ * a few dozen soft-filtered texels, so it can be far coarser than the orb on
+ * screen without the shadow changing. Drawing every orb's full sphere a
+ * second time for the shadow was half of all the triangles on a full board.
+ * Its vertices lie on the true sphere and its faces just inside it, so an orb
+ * never shadows its own lit surface.
+ */
+export const ORB_SHADOW_SEGMENTS: Record<Exclude<ShadowLevel, 'off'>, [number, number]> = {
+  soft: [12, 8],
+  sharp: [16, 12],
+};
+
 /** Past 3× nobody can see more detail and the cost keeps climbing with the
  *  square of it. */
 export const MAX_PIXEL_RATIO = 3;
@@ -166,5 +180,120 @@ export class FrameWatcher {
     this.times.length = 0;
     this.last = 0;
     this.windowsSeen = 0;
+  }
+}
+
+/**
+ * Keeps a 90/120Hz screen smooth on a device that can't fill it.
+ *
+ * At 120Hz, a phone that manages 80 frames a second doesn't show 80 even
+ * frames: it shows a mix of one-refresh and two-refresh frames, which judders
+ * worse than a steady 60. So when drawn frames keep missing the screen's
+ * refresh, the pacer caps drawing at 60, where every frame is the same
+ * length. It tries the full rate again later, waiting longer after each
+ * failed try, since a phone that was hot or busy may cope once it isn't.
+ *
+ * Lowering quality is Auto's job (FrameWatcher) and comes after this: losing
+ * frames a 60Hz screen couldn't show anyway costs nothing visible, and losing
+ * detail does.
+ */
+/** How long a RefreshPacer cap lasts before the full rate is tried again,
+ *  doubling after every failed try up to the maximum. */
+const PACER_FIRST_RETRY_MS = 15_000;
+const PACER_MAX_RETRY_MS = 120_000;
+
+export class RefreshPacer {
+  /** The cap the pacer has imposed, or 0 for none. */
+  limit = 0;
+  /** The screen's refresh interval, as measured from animation frames. */
+  refreshMs = 1000 / 60;
+
+  private intervals: number[] = [];
+  private lastTick = 0;
+  private lastDraw = 0;
+  private drawn = 0;
+  private missed = 0;
+  private windows = 0;
+  private strikes = 0;
+  private retryAt = 0;
+  private backoff = PACER_FIRST_RETRY_MS;
+
+  /** Drawn frames per verdict: about a second at 120Hz. */
+  private static readonly WINDOW = 120;
+  /** Share of frames that may miss a refresh before a window counts as bad. */
+  private static readonly MISS_SHARE = 0.12;
+
+  /** Every animation-frame callback, drawn or not. Returns true when the
+   *  pacer lifted its cap to try the full rate again. */
+  tick(now: number): boolean {
+    if (this.lastTick) {
+      const d = now - this.lastTick;
+      if (d > 0 && d < 50) {
+        this.intervals.push(d);
+        if (this.intervals.length >= 60) {
+          // The quick end of the spread is the screen's own refresh; slow
+          // intervals are frames the device itself was late with.
+          this.intervals.sort((a, b) => a - b);
+          this.refreshMs = this.intervals[Math.floor(this.intervals.length * 0.1)];
+          this.intervals.length = 0;
+        }
+      }
+    }
+    this.lastTick = now;
+    if (this.limit && now >= this.retryAt) {
+      this.limit = 0;
+      this.restartWindows();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Every frame actually drawn, with the interval the frame-rate cap asks for
+   * (0 for none). Returns true when the pacer has just capped the rate.
+   */
+  drew(now: number, targetMs: number): boolean {
+    const want = Math.max(targetMs, this.refreshMs);
+    if (this.lastDraw) {
+      const d = now - this.lastDraw;
+      // A gap this long is a backgrounded app or a stall, not pacing.
+      if (d < 100) {
+        this.drawn++;
+        if (d > want * 1.5) this.missed++;
+      }
+    }
+    this.lastDraw = now;
+    if (this.drawn < RefreshPacer.WINDOW) return false;
+
+    const bad = this.missed / this.drawn > RefreshPacer.MISS_SHARE;
+    this.drawn = 0;
+    this.missed = 0;
+    // The first window has shader compiles and texture uploads in it.
+    if (++this.windows === 1) return false;
+    this.strikes = bad ? this.strikes + 1 : 0;
+    // Only worth doing when the rate asked for is above 60.
+    if (this.strikes < 2 || this.limit || want >= 1000 / 75) return false;
+    this.limit = 60;
+    this.retryAt = now + this.backoff;
+    this.backoff = Math.min(this.backoff * 2, PACER_MAX_RETRY_MS);
+    this.restartWindows();
+    return true;
+  }
+
+  /** Starts over, as for a device seen for the first time. */
+  reset() {
+    this.limit = 0;
+    this.backoff = PACER_FIRST_RETRY_MS;
+    this.lastTick = 0;
+    this.intervals.length = 0;
+    this.restartWindows();
+  }
+
+  private restartWindows() {
+    this.lastDraw = 0;
+    this.drawn = 0;
+    this.missed = 0;
+    this.windows = 0;
+    this.strikes = 0;
   }
 }

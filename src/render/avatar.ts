@@ -70,3 +70,9 @@ export function avatarName(key: string): string {
 export function avatarSvg(key: string, size = 64): string {
   return crewSvg(crewFor(key), size);
 }
+
+/** The avatar as a figure: just the character on transparent, with no round
+ *  backdrop, ring or floor shadow. For the Profile stage, which draws its own. */
+export function avatarFigureSvg(key: string, size = 64): string {
+  return crewSvg(crewFor(key), size, true);
+}

@@ -277,6 +277,8 @@ interface PieceSpec {
 }
 
 export class VictoryCinematic extends MatchIntro {
+  /** Its own prepare() compiles and uploads everything; no split warm-up. */
+  protected warmOnStart = false;
   private v!: VictoryOptions;
   private stage: Stage = 'reactor';
   private vt = 0;

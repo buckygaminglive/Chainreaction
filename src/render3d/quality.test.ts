@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FrameWatcher, PRESETS, TIER_ORDER, SHADOW_MAP_SIZE, PARTICLE_DENSITY, ORB_SEGMENTS, nextTierDown, pixelRatioFor } from './quality.ts';
+import { FrameWatcher, RefreshPacer, PRESETS, TIER_ORDER, SHADOW_MAP_SIZE, PARTICLE_DENSITY, ORB_SEGMENTS, nextTierDown, pixelRatioFor } from './quality.ts';
 
 /**
  * A monotonic clock the watcher is fed from.
@@ -122,4 +122,47 @@ test('reset makes the next verdict independent of the old settings', () => {
   // After a step-down the device is fast again; it must not be demoted on
   // frames drawn under the settings it has just left behind.
   assert.equal(run(w, c, 300, 16.7), 0);
+});
+
+/** Runs a pacer as the render loop would, uncapped: each animation frame is a
+ *  drawn frame, `refreshes(i)` screen refreshes after the last. */
+function pace(p: RefreshPacer, start: number, frames: number, hz: number, refreshes: (i: number) => number, targetMs = 0) {
+  let now = start;
+  let capped = false;
+  for (let i = 0; i < frames; i++) {
+    now += (1000 / hz) * refreshes(i);
+    p.tick(now);
+    if (p.drew(now, targetMs)) capped = true;
+  }
+  return { now, capped };
+}
+
+test('a device that fills a 120Hz screen is never capped', () => {
+  const p = new RefreshPacer();
+  assert.equal(pace(p, 0, 2000, 120, () => 1).capped, false);
+  assert.equal(p.limit, 0);
+  assert.ok(Math.abs(p.refreshMs - 1000 / 120) < 0.01);
+});
+
+test('a device juddering between one and two refreshes is held at a steady 60', () => {
+  const p = new RefreshPacer();
+  const run = pace(p, 0, 1000, 120, (i) => (i % 2 ? 2 : 1));
+  assert.equal(run.capped, true);
+  assert.equal(p.limit, 60);
+  // ...and tries the full rate again later.
+  let now = run.now;
+  let lifted = false;
+  for (let i = 0; i < 60 * 20 && !lifted; i++) lifted = p.tick((now += 1000 / 60));
+  assert.equal(lifted, true);
+  assert.equal(p.limit, 0);
+});
+
+test('the occasional slow frame is not judder', () => {
+  const p = new RefreshPacer();
+  assert.equal(pace(p, 0, 2000, 120, (i) => (i % 25 === 0 ? 2 : 1)).capped, false);
+});
+
+test('nothing is capped at 60Hz, or under a cap the player chose', () => {
+  assert.equal(pace(new RefreshPacer(), 0, 2000, 60, (i) => (i % 2 ? 2 : 1)).capped, false);
+  assert.equal(pace(new RefreshPacer(), 0, 2000, 120, (i) => (i % 2 ? 4 : 2), 1000 / 60).capped, false);
 });

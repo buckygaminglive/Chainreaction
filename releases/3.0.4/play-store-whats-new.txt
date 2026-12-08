@@ -1,0 +1,5 @@
+FISSILE 3.0.4
+• Redesigned Online screen: ranked, private rooms, join by code and open rooms in one place
+• Much smoother on full boards: big chain reactions no longer drop frames
+• Up to 120fps on phones with fast screens (new 120 and Max frame rate options), and a steady 60 on phones that can't keep up
+• Winning moves flow straight into the takeover: no more freeze on the final capture, and the reaction spreads out from where you won

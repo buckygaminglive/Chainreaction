@@ -227,17 +227,22 @@ const ARTS: Record<string, () => string> = {
 /** Close-up crops, about the centre cell, for cards whose hero is small. */
 const ZOOM: Record<string, number> = { classic: 1.5, power: 1.3 };
 
-export function modeArtSvg(key: string, width = W): string {
+/** `framed: false` drops the rounded corners and edge, for a card that frames
+ *  the art itself (the mode tiles), so the picture never has two borders. */
+export function modeArtSvg(key: string, width = W, framed = true): string {
   const art = ARTS[key] ?? ARTS.classic;
   const zoom = ZOOM[key] ?? 1;
   const id = `ma${++instance}`;
+  const r = framed ? 18 : 0;
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${width}" height="${(width * H) / W}" role="img" aria-label="${key} mode">`,
-    `<defs><clipPath id="${id}"><rect width="${W}" height="${H}" rx="18"/></clipPath></defs>`,
+    `<defs><clipPath id="${id}"><rect width="${W}" height="${H}" rx="${r}"/></clipPath></defs>`,
     `<g clip-path="url(#${id})"><rect width="${W}" height="${H}" fill="#0b0e13"/>`,
     zoom === 1 ? art() : `<g transform="translate(${W / 2} ${H / 2}) scale(${zoom}) translate(${-W / 2} ${-H / 2})">${art()}</g>`,
     `</g>`,
-    `<rect x="0.75" y="0.75" width="${W - 1.5}" height="${H - 1.5}" rx="17.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="1.5"/>`,
+    framed
+      ? `<rect x="0.75" y="0.75" width="${W - 1.5}" height="${H - 1.5}" rx="17.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="1.5"/>`
+      : '',
     '</svg>',
   ].join('');
 }

@@ -23,3 +23,17 @@ test('progress runs 0 to 1 inside a tier and tops out at Master', () => {
   assert.equal(rankProgress(99999), 1, 'Master has no ceiling to be partway up');
   assert.equal(nextRankAt(99999), null);
 });
+
+test('tiers split into three divisions that climb III, II, I', async () => {
+  const { rankStep } = await import('./rank.ts');
+  assert.equal(rankStep(0).label, 'Unranked');
+  assert.equal(rankStep(0).nextLabel, 'Bronze III');
+  assert.equal(rankStep(100).label, 'Bronze III');
+  assert.equal(rankStep(170).label, 'Bronze II');
+  assert.equal(rankStep(250).label, 'Bronze I');
+  assert.equal(rankStep(250).nextLabel, 'Silver III');
+  assert.equal(rankStep(2500).label, 'Master');
+  assert.equal(rankStep(2500).nextAt, null);
+  const s = rankStep(100);
+  assert.ok(s.progress === 0 && s.nextAt! > 100);
+});

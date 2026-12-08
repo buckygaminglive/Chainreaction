@@ -25,7 +25,7 @@ export interface PowerSpec {
 export const POWERS: Record<PowerKey, PowerSpec> = {
   bomb: { key: 'bomb', name: 'Bomb', blurb: 'Blow one of your cells right now.', aim: 'Tap one of your cells to detonate it', target: 'own', color: '#ff6a2b', weight: 3 },
   surge: { key: 'surge', name: 'Surge', blurb: '+1 orb on every cell of yours in a 3×3 area.', aim: 'Tap the centre of the area to charge', target: 'any', color: '#ffd23a', weight: 3 },
-  steal: { key: 'steal', name: 'Steal', blurb: 'Take an enemy cell that is not about to burst.', aim: 'Tap an enemy cell to take it', target: 'enemy', color: '#c46bff', weight: 2 },
+  steal: { key: 'steal', name: 'Steal', blurb: 'Take any enemy cell and every orb on it, even a shielded one.', aim: 'Tap an enemy cell to take it', target: 'enemy', color: '#c46bff', weight: 2 },
   blackhole: { key: 'blackhole', name: 'Black Hole', blurb: 'Wipe every orb in a 3×3 area.', aim: 'Tap the centre of the area to wipe', target: 'any', color: '#8d7bff', weight: 2 },
   freeze: { key: 'freeze', name: 'Freeze', blurb: "Lock a cell for its owner's next 2 turns.", aim: 'Tap an enemy cell to freeze it', target: 'enemy', color: '#9ff0ff', weight: 2 },
   shield: { key: 'shield', name: 'Shield', blurb: 'Your cell shrugs off enemy blasts for 2 full rounds.', aim: 'Tap one of your cells to shield it', target: 'own', color: '#5df08a', weight: 2 },

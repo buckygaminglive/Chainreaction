@@ -1,7 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
-import { applyPoints, ordinal, pointsFor } from '../src/net/rankPoints';
+import { applyPoints, isRankedMode, nextStreak, ordinal, pointsFor } from '../src/net/rankPoints';
 import type { LeaderboardRow, MatchRecord, PlayerProfile, RoomInvite } from '../src/net/protocol';
 import { defaultAvatarFor, isAvatarKey } from '../src/render/avatar';
+import { DailyBoard } from './dailyBoard';
 
 /**
  * Player identity, friends and leaderboards, in one durable object.
@@ -254,6 +255,26 @@ export class PlayerHub extends DurableObject<PlayerHubEnv> {
     return { ok: true, matches: await this.historyOf(player.id) };
   }
 
+  /** Daily Challenge: a verified run in, today's standing out. */
+  private async dailySubmit(body: Record<string, unknown>) {
+    const player = await this.authed(body.id, body.secret);
+    if (!player) return { ok: false, error: 'unauthorised' };
+    return new DailyBoard(this.ctx.storage).submit(
+      { id: player.id, name: player.name, avatar: player.avatar ?? defaultAvatarFor(player.id) },
+      body
+    );
+  }
+
+  /** Daily Challenge boards. The caller's own standing needs their secret;
+   *  the boards themselves are public. */
+  private async dailyBoard(body: Record<string, unknown>) {
+    const player = await this.authed(body.id, body.secret);
+    return new DailyBoard(this.ctx.storage).board(
+      player ? { id: player.id, name: player.name, avatar: player.avatar ?? defaultAvatarFor(player.id) } : null,
+      body
+    );
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const body = request.method === 'POST' ? await request.json().catch(() => ({})) : {};
@@ -296,6 +317,10 @@ export class PlayerHub extends DurableObject<PlayerHubEnv> {
         return Response.json(await this.history(body as Record<string, unknown>));
       case 'result':
         return Response.json(await this.recordResult(body as Record<string, unknown>));
+      case 'dailySubmit':
+        return Response.json(await this.dailySubmit(body as Record<string, unknown>));
+      case 'dailyBoard':
+        return Response.json(await this.dailyBoard(body as Record<string, unknown>));
       default:
         return new Response('Not found', { status: 404 });
     }
@@ -430,6 +455,7 @@ export class PlayerHub extends DurableObject<PlayerHubEnv> {
     }[];
     if (!Array.isArray(entries) || entries.length < 2) return { ok: false };
     const count = Number(body.count) || entries.length;
+    const mode = isRankedMode(body.mode) ? body.mode : 'classic';
 
     // Two seats on one account is someone playing themselves on two devices,
     // which would let them hand their own points a win. Nothing to rate here.
@@ -456,7 +482,9 @@ export class PlayerHub extends DurableObject<PlayerHubEnv> {
       else p.losses += 1;
       const chain = Number(e.bestChain) || 0;
       if (chain > p.bestChain) p.bestChain = chain;
-      p.rating = applyPoints(p.rating, pointsFor(count, places[i], !!e.left));
+      const delta = pointsFor(count, places[i], !!e.left, mode, p.streak ?? 0);
+      p.rating = applyPoints(p.rating, delta);
+      p.streak = nextStreak(p.streak ?? 0, delta);
     }
 
     // The hidden matchmaking rating still moves on head-to-head results, so a
@@ -487,6 +515,7 @@ export class PlayerHub extends DurableObject<PlayerHubEnv> {
         bestChain: Number(entries[i].bestChain) || 0,
         place: places[i],
         players: count,
+        mode,
       });
     }
     return {

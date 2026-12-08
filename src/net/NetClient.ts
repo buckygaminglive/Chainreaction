@@ -82,8 +82,26 @@ function clearToken(code: string) {
  *  trying again would only get the same answer. */
 class JoinRefused extends Error {}
 
+/** The parts of a WebSocket the client uses. A local (Wi-Fi / hotspot) game
+ *  supplies its own socket that speaks the same messages. */
+export interface SocketLike {
+  readyState: number;
+  onopen: ((ev?: unknown) => void) | null;
+  onmessage: ((ev: { data: string }) => void) | null;
+  onerror: ((ev?: unknown) => void) | null;
+  onclose: ((ev?: unknown) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
 export class NetClient {
-  private ws: WebSocket | null = null;
+  private ws: SocketLike | null = null;
+  /** Set for a local game: where the host phone is, and how to reach it. The
+   *  room protocol is unchanged; only the socket differs. */
+  local: { base: string; socket: (url: string) => SocketLike } | null = null;
+  private localId = Math.random().toString(36).slice(2, 12);
+  /** A local game's host ended the room (rather than the link dropping). */
+  closedByHost = false;
   private name = '';
   private intentionalClose = false;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -223,13 +241,15 @@ export class NetClient {
     // A token left over from this tab means we were in this room before — a
     // refresh mid-match, most likely. Offer it so the relay hands the seat
     // back instead of treating this as a brand new player.
-    this.token = readToken(this.roomCode);
+    // Every local game is called LOCAL, so a token kept from an earlier one
+    // would be offered to a different host's room.
+    this.token = this.local ? null : readToken(this.roomCode);
     return this.open(false);
   }
 
   private open(isReconnect: boolean): Promise<void> {
     return new Promise((resolve, reject) => {
-      const base = RELAY_BASE.replace(/^http/, 'ws');
+      const base = this.local ? this.local.base : RELAY_BASE.replace(/^http/, 'ws');
       const params = new URLSearchParams({ name: this.name, v: String(CLIENT_VERSION) });
       if (this.token) params.set('token', this.token);
       // A quick-match room advertises itself, so someone browsing the list can
@@ -237,7 +257,8 @@ export class NetClient {
       if (this.publicRoom) params.set('public', '1');
       // The account credential is deliberately *not* a query parameter — see
       // the 'auth' message in protocol.ts. It goes over the open socket below.
-      const ws = new WebSocket(`${base}/api/room/${this.roomCode}?${params}`);
+      const url = `${base}/api/room/${this.roomCode}?${params}`;
+      const ws: SocketLike = this.local ? this.local.socket(url) : (new WebSocket(url) as unknown as SocketLike);
       this.ws = ws;
       let settled = false;
       /** The relay accepted us into the room. Only a connection that got this
@@ -286,7 +307,17 @@ export class NetClient {
         // permanent. Sent on every (re)connect, including reconnects, because
         // the relay holds it per socket generation, not per account.
         const creds = account.credentials;
-        if (creds) {
+        if (this.local) {
+          // A local room runs on another player's phone and reaches it over
+          // plain Wi-Fi: the account secret must never go there. A throwaway
+          // id still carries the avatar; local games are never ranked.
+          try {
+            const avatar = account.profile?.avatar || (creds ? defaultAvatarFor(creds.id) : undefined);
+            ws.send(JSON.stringify({ type: 'auth', id: `local-${this.localId}`, secret: 'local', avatar }));
+          } catch {
+            /* the close handler deals with a socket that died here */
+          }
+        } else if (creds) {
           try {
             const avatar = account.profile?.avatar || defaultAvatarFor(creds.id);
             ws.send(JSON.stringify({ type: 'auth', id: creds.id, secret: creds.secret, avatar }));
@@ -325,7 +356,15 @@ export class NetClient {
         }
         markDown();
       };
-      ws.onclose = markDown;
+      ws.onclose = (ev) => {
+        // A local host that closed its room (code 1001) is not coming back,
+        // so there is nothing to retry: end now rather than after the ladder.
+        if (this.local && welcomed && (ev as { code?: number } | undefined)?.code === 1001) {
+          this.closedByHost = true;
+          this.intentionalClose = true;
+        }
+        markDown();
+      };
     });
   }
 
