@@ -63,6 +63,7 @@ import {
 // menu, the online screens and the join-by-link flow all load without it.
 import type { ThreeRenderer, OrbStyle } from './render3d/ThreeRenderer';
 import type { IntroCue, MatchIntro } from './render3d/MatchIntro';
+import { BlastDoors } from './ui/BlastDoors';
 import type { VictoryCinematic, VictoryCue, VictoryWinner } from './render3d/VictoryCinematic';
 import { crewSvg } from './art/crew';
 import { PLAYER_THEMES } from './render/theme';
@@ -445,8 +446,24 @@ let lessonMode = false;
  *  awaiting a tap from an old lesson does nothing when it resumes. */
 let lessonToken = 0;
 
+/* In a match Nova speaks from a slim pill over the match line, in the space
+ * above the board, instead of a bubble over its bottom rows: she must never
+ * hide a cell. Its top follows the HUD, whose height differs by device. */
+function syncNovaDock() {
+  const screen = document.getElementById('screen-game');
+  if (!screen) return;
+  const hud = document.getElementById('hud-top');
+  const anchor = matchBannerEl.classList.contains('hidden') ? null : matchBannerEl;
+  const base = screen.getBoundingClientRect().top;
+  const top = anchor ? anchor.getBoundingClientRect().top : (hud?.getBoundingClientRect().bottom ?? base + 60) + 2;
+  novaDockEl.style.setProperty('--nova-top', `${Math.max(0, Math.round(top - base))}px`);
+}
+new ResizeObserver(syncNovaDock).observe(document.getElementById('hud-top') ?? document.body);
+window.addEventListener('resize', syncNovaDock);
+
 function startNovaCommentary(level: number) {
   nova.attach(novaDockEl);
+  syncNovaDock();
   const rematch = novaLastLevel === level ? novaLastResult : null;
   novaLastLevel = level;
   commentator.start({ level, aiId: AI_PLAYER_ID, humanId: 0, rematch, gamesPlayed: novaGames, mode: modeKey });
@@ -3248,9 +3265,23 @@ const INTRO_CLIPS = {
   dive: '/audio/intro/dive.mp3',
   boom: '/audio/intro/boom.mp3',
 } as const;
-/** Never longer than this from finish() to the flash, whatever the browser
- *  does to animation frames: a cutscene must not be able to hold a match up. */
-const INTRO_FINISH_LIMIT_MS = 6000;
+const DOOR_CLIPS = {
+  close: '/audio/doors/close.mp3',
+  open: '/audio/doors/open.mp3',
+} as const;
+/** Never longer than this from the film starting to the flash, whatever the
+ *  browser does to animation frames: a cutscene must not be able to hold a
+ *  match up. Counted from when the film actually runs (behind the doors it
+ *  is still compiling), because counting from the tap cut the film short on
+ *  slower phones and left its fall sounds playing over the board. */
+const INTRO_FINISH_LIMIT_MS = 11000;
+/** And never longer than this from finish(), even if the film never starts. */
+const INTRO_HARD_LIMIT_MS = 20000;
+/** The doors stay sealed at least this long, so the arming reads. */
+const DOOR_MIN_HOLD_MS = 650;
+/** The doors open by then even if the scene behind them has not compiled. */
+const DOOR_MAX_WAIT_MS = 7000;
+let introDoors: BlastDoors | null = null;
 let introPref = true;
 let intro: MatchIntro | null = null;
 /** An intro whose scene is still loading. */
@@ -3260,7 +3291,7 @@ let introDiving: MatchIntro | null = null;
 /** Bumped whenever an intro is dropped, so its late sounds and a load still
  *  in flight can tell they are stale. */
 let introToken = 0;
-let introSounds: ClipHandle[] = [];
+let introSounds: { cue: IntroCue; h: ClipHandle }[] = [];
 let introWind: ClipHandle | null = null;
 let introWindDone = false;
 
@@ -3272,16 +3303,48 @@ function versusLine(names: string[]): string {
   return names.length === 2 ? `${names[0]}  vs  ${names[1]}` : `${names.length} players`;
 }
 
+/** The sounds of the fall itself. Whatever cuts the fall short (a skip, a
+ *  match that dives at once, the scene being dropped) silences these: they
+ *  are long takes and used to play on over the board. */
+const FALL_CUES: IntroCue[] = ['plane', 'release', 'whistle', 'wind'];
+/** Bumped when the fall is over, so a fall sound still decoding is dropped. */
+let introFallToken = 0;
+
+function silenceFall(fade: number) {
+  introFallToken++;
+  introSounds = introSounds.filter((s) => {
+    if (!FALL_CUES.includes(s.cue)) return true;
+    s.h.stop(fade);
+    return false;
+  });
+  introWind?.stop(fade);
+  introWind = null;
+  introWindDone = true;
+}
+
+/** The intro is over and the match is on: nothing of it but the boom's
+ *  tail may still be heard. */
+function endIntroAudio() {
+  silenceFall(0.3);
+  introSounds = introSounds.filter((s) => {
+    if (s.cue === 'boom') return true;
+    s.h.stop(0.4);
+    return false;
+  });
+}
+
 function playIntroCue(cue: IntroCue) {
   const token = introToken;
+  const fallToken = introFallToken;
+  const fall = FALL_CUES.includes(cue);
   const track = (p: Promise<ClipHandle | null>) =>
     p.then((h) => {
       if (!h) return null;
-      if (token !== introToken) {
+      if (token !== introToken || (fall && fallToken !== introFallToken)) {
         h.stop(0.05);
         return null;
       }
-      introSounds.push(h);
+      introSounds.push({ cue, h });
       return h;
     });
   switch (cue) {
@@ -3305,9 +3368,8 @@ function playIntroCue(cue: IntroCue) {
       });
       break;
     case 'dive':
-      introWindDone = true;
-      introWind?.stop(0.6);
-      introWind = null;
+      // The dive takes over from the fall, however early it comes.
+      silenceFall(0.45);
       void track(sfx.playClip(INTRO_CLIPS.dive, { gain: 0.9 }));
       break;
     case 'boom':
@@ -3318,7 +3380,8 @@ function playIntroCue(cue: IntroCue) {
 }
 
 function stopIntroSounds(fade: number) {
-  introSounds.forEach((h) => h.stop(fade));
+  introFallToken++;
+  introSounds.forEach((s) => s.h.stop(fade));
   introSounds = [];
   introWind = null;
   introWindDone = true;
@@ -3340,18 +3403,31 @@ function beginIntro(o: { colors: number[]; hold?: boolean; startInFall?: boolean
 async function loadIntro(o: { colors: number[]; hold?: boolean; startInFall?: boolean; title?: string; sub?: string }): Promise<MatchIntro | null> {
   const token = introToken;
   sfx.unlock();
-  sfx.preloadClips(Object.values(INTRO_CLIPS));
+  sfx.preloadClips([...Object.values(INTRO_CLIPS), ...Object.values(DOOR_CLIPS)]);
   // The board's chunk loads while the bomb falls, not after the flash.
   void import('./render3d/ThreeRenderer');
-  // The opening sky (a painted curtain) goes up at once so the tap visibly did
-  // something, and it reaches the screen before the scene is built: building
-  // blocks the page for a beat, and with the chunk already cached the import
-  // used to resolve straight into it, so the tap looked frozen.
-  const curtain = document.createElement('div');
-  curtain.className = 'match-intro';
-  document.body.appendChild(curtain);
-  void curtain.offsetWidth;
-  curtain.classList.add('in');
+  // The blast doors slam shut at once, so the tap visibly does something
+  // heavy on the next frame, and they hide the scene while it compiles. The
+  // film's clock waits for them to part (the gate), so the drop and its
+  // sounds start as the doors open, never behind them.
+  const doors = new BlastDoors({
+    label: o.title ? o.title : 'Match arming',
+    onClose: () => void sfx.playClip(DOOR_CLIPS.close, { gain: 0.9 }),
+    onOpen: () => void sfx.playClip(DOOR_CLIPS.open, { gain: 0.85 }),
+  });
+  introDoors = doors;
+  let parted!: () => void;
+  const gate = new Promise<void>((r) => (parted = r));
+  const openDoors = (ready: Promise<unknown>) =>
+    void (async () => {
+      await Promise.all([doors.closed, wait(DOOR_MIN_HOLD_MS), Promise.race([ready, wait(DOOR_MAX_WAIT_MS)])]);
+      if (introDoors !== doors) {
+        parted();
+        return;
+      }
+      await doors.open(parted);
+      if (introDoors === doors) introDoors = null;
+    })();
   let it: MatchIntro;
   try {
     const [{ MatchIntro: Intro }] = await Promise.all([
@@ -3359,20 +3435,21 @@ async function loadIntro(o: { colors: number[]; hold?: boolean; startInFall?: bo
       new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0))),
     ]);
     if (token !== introToken) {
-      curtain.remove();
+      if (introDoors === doors) introDoors = null;
+      doors.dismiss();
       return null;
     }
-    it = new Intro({ colors: o.colors, detail: currentDetail(), hold: o.hold, startInFall: o.startInFall, onCue: playIntroCue });
+    it = new Intro({ colors: o.colors, detail: currentDetail(), hold: o.hold, startInFall: o.startInFall, onCue: playIntroCue, gate });
   } catch (err) {
     console.warn('[intro] skipped:', err);
-    curtain.remove();
+    // No film: the doors still open, onto the board once it is up.
+    openDoors(Promise.resolve());
     return null;
   }
   intro = it;
-  // Held until the real layer has faded in over it.
-  setTimeout(() => curtain.remove(), 450);
   if (o.title) it.setCaption(o.title, o.sub ?? '');
   it.start();
+  openDoors(it.ready);
   return it;
 }
 
@@ -3385,6 +3462,8 @@ function dropIntro() {
   introToken++;
   clearSearchHud();
   stopIntroSounds(0.25);
+  introDoors?.dismiss();
+  introDoors = null;
   if (it) void it.cancel();
 }
 
@@ -3406,11 +3485,25 @@ async function diveInto(
   if (it) {
     introDiving = it;
     clearSearchHud();
-    await Promise.race([it.finish(now), new Promise<void>((r) => setTimeout(r, INTRO_FINISH_LIMIT_MS))]);
+    const film = it;
+    await Promise.race([
+      film.finish(now),
+      new Promise<void>((r) => {
+        void film.running.then(() => setTimeout(r, INTRO_FINISH_LIMIT_MS));
+        setTimeout(r, INTRO_HARD_LIMIT_MS);
+      }),
+    ]);
     // Dropped while diving: whoever dropped it is handling the screen.
     if (intro !== it) return false;
   }
   const ok = await mount();
+  // Whatever happened to the film (finished, timed out, dropped), the match
+  // is what is on now.
+  if (it) endIntroAudio();
+  if (it && introDoors) {
+    introDoors.dismiss();
+    introDoors = null;
+  }
   if (it && intro === it) {
     intro = null;
     introDiving = null;
@@ -7467,58 +7560,81 @@ let dailyBoardTab: 'day' | 'week' = 'day';
 let dailyBoardOffline = false;
 let dailyPreview: { day: number; svg: string } | null = null;
 
-/** The day's board drawn flat: owner tints, orb clusters, the near-critical
- *  ring, and the mission's cores or zone in amber. */
+/** The day's board as the game draws it: tiles on the slate plate, glossy
+ *  orbs in the owner's colour (lit from the top left, like the 3D marbles),
+ *  a ring on cells one orb from bursting, and the mission's cores or zone in
+ *  amber. Flat SVG, so the menu never runs WebGL (BRAND-STYLE §6). */
 function challengeSvg(ch: DailyChallenge): string {
-  const cell = 30;
-  const gap = 4;
-  const pad = 8;
+  const cell = 34;
+  const gap = 5;
+  const pad = 12;
   const w = ch.cols * (cell + gap) - gap + pad * 2;
   const h = ch.rows * (cell + gap) - gap + pad * 2;
   const kinds = ch.snapshot.kinds;
   const isTarget = (r: number, c: number) => ch.targets.some((t) => t.row === r && t.col === c);
   const zone = ch.kind === 'cleanse';
-  const parts: string[] = [`<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg" role="img">`];
+  const owners = new Set<number>();
+  for (const row of ch.snapshot.grid) for (const d of row) if (d.owner !== null && d.orbs > 0) owners.add(d.owner);
+  const theme = (o: number) => PLAYER_THEMES[o % PLAYER_THEMES.length].css;
+  const defs: string[] = [
+    `<linearGradient id="dpc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d2530"/><stop offset="1" stop-color="#141a22"/></linearGradient>`,
+    `<radialGradient id="dpplate" cx="50%" cy="0%" r="110%"><stop offset="0" stop-color="#22303f"/><stop offset="1" stop-color="#151e29"/></radialGradient>`,
+  ];
+  for (const o of owners) {
+    const c = theme(o);
+    defs.push(
+      `<radialGradient id="dpo${o}" cx="36%" cy="30%" r="72%"><stop offset="0" stop-color="#ffffff" stop-opacity=".95"/>` +
+        `<stop offset=".18" stop-color="${c}" stop-opacity="1"/><stop offset=".7" stop-color="${c}"/><stop offset="1" stop-color="#000" stop-opacity=".55"/></radialGradient>`,
+      `<radialGradient id="dpg${o}"><stop offset="0" stop-color="${c}" stop-opacity=".55"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>`
+    );
+  }
+  const parts: string[] = [
+    `<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg" role="img"><defs>${defs.join('')}</defs>`,
+    `<rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" rx="10" fill="url(#dpplate)" stroke="#2b3a4b" stroke-width="1"/>`,
+  ];
   for (let r = 0; r < ch.rows; r++) {
     for (let c = 0; c < ch.cols; c++) {
       if (kinds?.[r]?.[c] === 'void') continue;
       const x = pad + c * (cell + gap);
       const y = pad + r * (cell + gap);
       const data = ch.snapshot.grid[r][c];
-      parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3" fill="#161b23"/>`);
+      const owned = data.owner !== null && data.orbs > 0;
+      const css = owned ? theme(data.owner!) : '';
+      parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="5" fill="url(#dpc)"/>`);
+      if (owned) parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="5" fill="${css}" opacity="0.16"/>`);
+      parts.push(`<path d="M${x + 5} ${y + 0.5}h${cell - 10}" stroke="#fff" stroke-opacity=".07" stroke-width="1"/>`);
       if (zone && isTarget(r, c)) {
-        parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3" fill="#ffb020" opacity="0.12"/>`);
+        parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="5" fill="#ffb020" opacity="0.13"/>`);
       }
-      if (data.owner !== null && data.orbs > 0) {
-        const css = PLAYER_THEMES[data.owner % PLAYER_THEMES.length].css;
-        parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3" fill="${css}" opacity="0.14"/>`);
-        const mass = (() => {
-          let n = 0;
-          for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-            const rr = r + dr;
-            const cc = c + dc;
-            if (rr >= 0 && cc >= 0 && rr < ch.rows && cc < ch.cols && kinds?.[rr]?.[cc] !== 'void') n++;
-          }
-          return n;
-        })();
+      if (owned) {
+        let mass = 0;
+        for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const rr = r + dr;
+          const cc = c + dc;
+          if (rr >= 0 && cc >= 0 && rr < ch.rows && cc < ch.cols && kinds?.[rr]?.[cc] !== 'void') mass++;
+        }
         const cx = x + cell / 2;
         const cy = y + cell / 2;
-        if (data.orbs >= mass - 1) {
-          parts.push(`<circle cx="${cx}" cy="${cy}" r="${cell * 0.42}" fill="none" stroke="${css}" stroke-opacity="0.55" stroke-width="1"/>`);
-        }
+        const hot = data.orbs >= mass - 1;
+        parts.push(`<circle cx="${cx}" cy="${cy}" r="${cell * (hot ? 0.62 : 0.5)}" fill="url(#dpg${data.owner})"/>`);
+        if (hot) parts.push(`<circle cx="${cx}" cy="${cy}" r="${cell * 0.43}" fill="none" stroke="${css}" stroke-opacity="0.6" stroke-width="1.2"/>`);
+        const rad = data.orbs > 1 ? cell * 0.17 : cell * 0.21;
         for (const [ox, oy] of layoutFor(data.orbs)) {
-          parts.push(`<circle cx="${cx + ox * cell * 0.36}" cy="${cy + oy * cell * 0.36}" r="${cell * 0.16}" fill="${css}"/>`);
+          const ex = cx + ox * cell * 0.34;
+          const ey = cy + oy * cell * 0.34;
+          parts.push(`<ellipse cx="${ex + rad * 0.12}" cy="${ey + rad * 0.85}" rx="${rad * 0.85}" ry="${rad * 0.32}" fill="#000" opacity=".35"/>`);
+          parts.push(`<circle cx="${ex}" cy="${ey}" r="${rad}" fill="url(#dpo${data.owner})"/>`);
         }
       }
       if (isTarget(r, c)) {
         if (zone) {
-          parts.push(`<rect x="${x + 0.75}" y="${y + 0.75}" width="${cell - 1.5}" height="${cell - 1.5}" rx="3" fill="none" stroke="#ffb020" stroke-width="1.5" stroke-dasharray="4 3"/>`);
+          parts.push(`<rect x="${x + 0.75}" y="${y + 0.75}" width="${cell - 1.5}" height="${cell - 1.5}" rx="5" fill="none" stroke="#ffb020" stroke-width="1.5" stroke-dasharray="4 3"/>`);
         } else {
           const cx = x + cell / 2;
           const cy = y + cell / 2;
-          const s = cell * 0.52;
+          const s = cell * 0.5;
           parts.push(
-            `<path d="M${cx} ${cy - s} L${cx + s} ${cy} L${cx} ${cy + s} L${cx - s} ${cy} Z" fill="none" stroke="#ffb020" stroke-width="2"/>`
+            `<path d="M${cx} ${cy - s} L${cx + s} ${cy} L${cx} ${cy + s} L${cx - s} ${cy} Z" fill="#ffb020" fill-opacity=".08" stroke="#ffb020" stroke-width="2" style="filter:drop-shadow(0 0 4px rgba(255,176,32,.8))"/>`
           );
         }
       }
@@ -7526,6 +7642,88 @@ function challengeSvg(ch: DailyChallenge): string {
   }
   parts.push('</svg>');
   return parts.join('');
+}
+
+/* The day's board as a still from the game's own renderer: the real tiles,
+ * orbs, critical rings and the mission's amber marks, exactly as the match
+ * opens. Rendered once off screen into an image, then the renderer is thrown
+ * away, so the menu never keeps WebGL running (BRAND-STYLE §6). Kept for the
+ * day on this device; the SVG drawing stands in until it is ready, and stays
+ * if WebGL is unavailable. */
+const DAILY_SHOT_KEY = 'fissile.dailyShot.v1';
+let dailyShot: { day: number; url: string } | null = (() => {
+  try {
+    const v = JSON.parse(localStorage.getItem(DAILY_SHOT_KEY) || 'null');
+    return v && typeof v.day === 'number' && typeof v.url === 'string' ? v : null;
+  } catch {
+    return null;
+  }
+})();
+let dailyShotBusy: number | null = null;
+
+async function dailyBoardShot(ch: DailyChallenge): Promise<string | null> {
+  if (dailyShot?.day === ch.day) return dailyShot.url;
+  if (dailyShotBusy === ch.day) return null;
+  dailyShotBusy = ch.day;
+  let host: HTMLDivElement | null = null;
+  let shot: import('./render3d/ThreeRenderer').ThreeRenderer | null = null;
+  try {
+    const { ThreeRenderer: Renderer } = await import('./render3d/ThreeRenderer');
+    const e = engineFor(ch, dailyPlayers());
+    const W = 420;
+    const H = Math.round((W * (ch.rows + 1.2)) / (ch.cols + 1.2));
+    host = document.createElement('div');
+    host.style.cssText = `position:fixed;left:-10000px;top:0;width:${W}px;height:${H}px;pointer-events:none;opacity:0`;
+    document.body.appendChild(host);
+    const themeOf = (id: number) => {
+      const pl = e.players.find((x) => x.id === id);
+      return PLAYER_THEMES.find((t) => t.base === pl?.color) ?? PLAYER_THEMES[id % PLAYER_THEMES.length];
+    };
+    shot = new Renderer(e, themeOf, orbStyle);
+    await shot.init(host);
+    shot.syncToEngine();
+    shot.setMarks('goal', ch.targets.length ? ch.targets : null, 0xffb020);
+    shot.setTurnColor(PLAYER_THEMES[0].base, true);
+    // Let the marks and halos ease in before the still is taken.
+    await new Promise((r) => setTimeout(r, 900));
+    const url = shot.snapshot('image/webp', 0.9);
+    if (!url.startsWith('data:image')) return null;
+    dailyShot = { day: ch.day, url };
+    try {
+      localStorage.setItem(DAILY_SHOT_KEY, JSON.stringify(dailyShot));
+    } catch {
+      /* storage full: kept for this session only */
+    }
+    return url;
+  } catch (err) {
+    console.warn('[daily] board still skipped:', err);
+    return null;
+  } finally {
+    try {
+      shot?.destroy();
+    } catch {
+      /* already gone */
+    }
+    host?.remove();
+    if (dailyShotBusy === ch.day) dailyShotBusy = null;
+  }
+}
+
+function showDailyBoard(ch: DailyChallenge) {
+  const el = $('dp-preview');
+  if (dailyShot?.day === ch.day) {
+    el.classList.add('is-shot');
+    el.innerHTML = `<img src="${dailyShot.url}" alt="" decoding="async" />`;
+    return;
+  }
+  if (!dailyPreview || dailyPreview.day !== ch.day) dailyPreview = { day: ch.day, svg: challengeSvg(ch) };
+  el.classList.remove('is-shot');
+  el.innerHTML = dailyPreview.svg;
+  void dailyBoardShot(ch).then((url) => {
+    if (!url || challengeDay() !== ch.day || screenDailyPage.classList.contains('hidden')) return;
+    el.classList.add('is-shot', 'shot-in');
+    el.innerHTML = `<img src="${url}" alt="" decoding="async" />`;
+  });
 }
 
 function boardRowHtml(row: DailyRow, rank: number, unit: 'day' | 'week', mine: boolean): string {
@@ -7641,8 +7839,7 @@ function renderDailyPage() {
     return `<i class="${t ? (t.cleared ? 'win' : 'used') : usedOnly ? 'used' : i === (rec?.used ?? 0) ? 'now' : ''}"></i>`;
   }).join('');
 
-  if (!dailyPreview || dailyPreview.day !== today) dailyPreview = { day: today, svg: challengeSvg(ch) };
-  $('dp-preview').innerHTML = dailyPreview.svg;
+  showDailyBoard(ch);
 
   const result = $('dp-result');
   if (played && rec) {

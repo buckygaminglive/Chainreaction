@@ -83,9 +83,9 @@ const DEFAULTS: Prefs = {
   orbStyle: 'dots',
   muted: false,
   volume: 0.8,
-  // Deliberately under the effects out of the box. A bed the player notices on
-  // the first visit is not restrained, whatever §6 calls it.
-  music: 0.45,
+  // Deliberately well under the effects out of the box (20%). A bed the player
+  // notices on the first visit is not restrained, whatever §6 calls it.
+  music: 0.2,
   haptics: true,
   motion: 'auto',
   intro: true,
@@ -128,6 +128,24 @@ function pick<T extends string>(value: unknown, allowed: T[], fallback: T): T {
   return typeof value === 'string' && (allowed as string[]).includes(value) ? (value as T) : fallback;
 }
 
+/** The old out-of-the-box music level. A saved 0.45 from before 3.0.7 is
+ *  almost always the untouched default, so it moves to the new 20% once;
+ *  any level the player set themselves is kept. */
+const OLD_MUSIC_DEFAULT = 0.45;
+const MUSIC_MIGRATED_KEY = 'fissile.music.default20';
+
+function musicLevel(value: unknown): number {
+  const v = level(value, DEFAULTS.music);
+  let migrated = true;
+  try {
+    migrated = localStorage.getItem(MUSIC_MIGRATED_KEY) === '1';
+    if (!migrated) localStorage.setItem(MUSIC_MIGRATED_KEY, '1');
+  } catch {
+    /* storage unavailable */
+  }
+  return !migrated && Math.abs(v - OLD_MUSIC_DEFAULT) < 1e-6 ? DEFAULTS.music : v;
+}
+
 function read(): Prefs {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -145,7 +163,7 @@ function read(): Prefs {
       orbStyle: pick(parsed.orbStyle, ORB_STYLE_KEYS, DEFAULTS.orbStyle),
       muted: parsed.muted === true,
       volume: level(parsed.volume, DEFAULTS.volume),
-      music: level(parsed.music, DEFAULTS.music),
+      music: musicLevel(parsed.music),
       haptics: parsed.haptics !== false,
       motion: pick(parsed.motion, MOTION_KEYS, DEFAULTS.motion),
       intro: parsed.intro !== false,

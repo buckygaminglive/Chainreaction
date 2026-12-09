@@ -28,7 +28,7 @@ export class Sfx {
 
   private _muted = false;
   private _volume = 0.8;
-  private _musicVolume = 0.5;
+  private _musicVolume = 0.2;
   /** Pulled down while a match is on: the bed is there to keep a screen from
    *  being silent, not to play over the game. */
   private duck = 1;

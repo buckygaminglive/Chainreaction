@@ -4,6 +4,7 @@ import {
   BackSide,
   BoxGeometry,
   BufferGeometry,
+  CanvasTexture,
   CircleGeometry,
   Clock,
   Color,
@@ -173,6 +174,8 @@ export class ThreeRenderer {
   private frozenOrbMatCache = new Map<number, MeshStandardMaterial>();
   private ringMatCache = new Map<number, MeshBasicMaterial>();
   /** Substrate plate + etched frame/tick marks, disposed together on teardown. */
+  /** The plate's feathered-edge alpha map (see plateFade). */
+  private plateTex: CanvasTexture | null = null;
   private substrateParts: { geo: BufferGeometry; mat: MeshBasicMaterial | LineBasicMaterial | MeshStandardMaterial }[] = [];
   /** The two surfaces that carry the active player's colour. Held separately
    *  from substrateParts, which exists only for disposal. */
@@ -436,6 +439,16 @@ export class ThreeRenderer {
       this.countFrame(now);
     };
     this.raf = requestAnimationFrame(loop);
+  }
+
+  /** Draws one frame now and returns it as an image (a data URL). Read in the
+   *  same task as the draw, so the drawing buffer is still there. Used for
+   *  stills of a real position on menus, which never run WebGL themselves. */
+  snapshot(type = 'image/webp', quality = 0.92): string {
+    this.tick();
+    this.prepareFrame();
+    this.renderer.render(this.scene, this.camera);
+    return this.renderer.domElement.toDataURL(type, quality);
   }
 
   /** World matrices, then the instanced batches that are drawn in place of
@@ -841,19 +854,58 @@ export class ThreeRenderer {
     this.substrateParts.push({ geo, mat });
   }
 
+  /** An alpha map that is solid in the middle and eases to nothing across
+   *  the outer `fx` / `fy` of the plate (fractions of its width / depth). */
+  private plateFade(fx: number, fy: number): CanvasTexture | null {
+    const N = 128;
+    const c = document.createElement('canvas');
+    c.width = c.height = N;
+    const g = c.getContext('2d');
+    if (!g) return null;
+    const img = g.createImageData(N, N);
+    const ease = (t: number) => {
+      const k = Math.min(1, Math.max(0, t));
+      return k * k * (3 - 2 * k);
+    };
+    for (let y = 0; y < N; y++) {
+      const v = (y + 0.5) / N;
+      const ay = ease(Math.min(v, 1 - v) / (fy * 1.15));
+      for (let x = 0; x < N; x++) {
+        const u = (x + 0.5) / N;
+        const a = Math.round(255 * ay * ease(Math.min(u, 1 - u) / (fx * 1.15)));
+        const i = (y * N + x) * 4;
+        img.data[i] = img.data[i + 1] = img.data[i + 2] = a;
+        img.data[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    const tex = new CanvasTexture(c);
+    this.plateTex?.dispose();
+    this.plateTex = tex;
+    return tex;
+  }
+
   /** The plate the lattice is mounted on, plus the etched frame and per-row/
    *  column tick marks around it. Purely visual, and the part that does most
    *  of the work of making the board read as laboratory apparatus rather than
    *  a game grid floating in space. */
   private buildSubstrate(boardW: number, boardD: number) {
     const pad = CELL_SIZE * 0.34;
-    const plateGeo = new PlaneGeometry(boardW + pad * 2, boardD + pad * 2);
+    const plateW = boardW + pad * 2;
+    const plateD = boardD + pad * 2;
+    const plateGeo = new PlaneGeometry(plateW, plateD);
     const plateMat = new MeshStandardMaterial({
       // Slate, not black: the tiles sit darker than it, so the lattice reads.
       color: 0x1a2533,
       roughness: 0.95,
       metalness: 0.12,
       side: DoubleSide,
+      // Its rim feathers into the field behind the canvas: a hard-edged plate
+      // read as a panel pasted onto the screen rather than the board being
+      // part of it.
+      transparent: true,
+      alphaMap: this.plateFade(pad / plateW, pad / plateD),
+      depthWrite: false,
     });
     const plate = new Mesh(plateGeo, plateMat);
     plate.rotation.x = -Math.PI / 2;
@@ -2670,6 +2722,8 @@ export class ThreeRenderer {
     this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeaveBound);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
+    this.plateTex?.dispose();
+    this.plateTex = null;
     for (const part of this.substrateParts) {
       part.geo.dispose();
       part.mat.dispose();

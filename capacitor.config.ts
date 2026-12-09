@@ -24,6 +24,13 @@ const config: CapacitorConfig = {
     allowMixedContent: false,
     backgroundColor: '#07090c',
   },
+  ios: {
+    backgroundColor: '#07090c',
+    // The page lays itself out around the notch with env(safe-area-inset-*);
+    // an automatic inset on top of that would pad the screen twice.
+    contentInset: 'never',
+    scrollEnabled: false,
+  },
   server: {
     androidScheme: 'https',
   },

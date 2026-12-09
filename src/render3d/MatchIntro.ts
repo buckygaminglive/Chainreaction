@@ -80,6 +80,9 @@ export interface IntroOptions {
   hold?: boolean;
   /** Skip the bomber: open already falling (a room whose match has begun). */
   startInFall?: boolean;
+  /** The film's clock waits for this as well as for its shaders: the blast
+   *  doors over it settle when they have parted. */
+  gate?: Promise<unknown>;
 }
 
 // ---------- Timing (seconds) ----------
@@ -175,6 +178,12 @@ export class MatchIntro {
   protected look = new Vector3();
   protected finishedResolve: (() => void) | null = null;
   readonly finished: Promise<void>;
+  /** Settles when the scene has compiled and could show its first frame. */
+  readonly ready: Promise<void>;
+  protected readyResolve!: () => void;
+  /** Settles when the film's clock actually starts. */
+  readonly running: Promise<void>;
+  protected runningResolve!: () => void;
   protected ro: ResizeObserver;
   protected cues = new Set<IntroCue>();
 
@@ -204,6 +213,8 @@ export class MatchIntro {
     this.opts = opts;
     this.holding = opts.hold === true;
     this.finished = new Promise((r) => (this.finishedResolve = r));
+    this.ready = new Promise((r) => (this.readyResolve = r));
+    this.running = new Promise((r) => (this.runningResolve = r));
 
     this.layer = document.createElement('div');
     this.layer.className = 'match-intro';
@@ -270,10 +281,16 @@ export class MatchIntro {
       // painted night sky matching the opening shot, and the canvas fades in
       // over it once it has something to show.
       this.layer.classList.add('warming');
-      void this.warmUpAsync().then(() => this.run());
+      void this.warmUpAsync()
+        .then(() => {
+          this.readyResolve();
+          return this.opts.gate;
+        })
+        .then(() => this.run());
     } else {
       this.renderer.compile(this.scene, this.camera);
-      this.run();
+      this.readyResolve();
+      void Promise.resolve(this.opts.gate).then(() => this.run());
     }
   }
 
@@ -281,6 +298,7 @@ export class MatchIntro {
   protected run() {
     if (this._phase === 'gone' || !this.glAlive) return;
     this.layer.classList.remove('warming');
+    this.runningResolve();
     this.last = performance.now();
     const loop = (now: number) => {
       this.raf = requestAnimationFrame(loop);

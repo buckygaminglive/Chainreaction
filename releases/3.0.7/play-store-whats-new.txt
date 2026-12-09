@@ -1,0 +1,7 @@
+FISSILE 3.0.7
+• Blast doors: a match now opens with an ordnance bay sealing shut, the warhead arming, and the doors parting onto the drop
+• Fixed: the intro could cut out early on some phones and leave the falling sound playing in the match
+• Nova speaks from a slim line above the board, so she never covers a cell
+• Cleaner game screen: one continuous field from the top bar to the board
+• Redesigned Daily page, with the day's real board
+• Music now starts at 20%

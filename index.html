@@ -162,23 +162,21 @@
               <b id="dp-countdown">--:--</b>
             </div>
           </div>
-          <p class="dp-lede">A new situation every day. One board for the whole world.</p>
 
-          <article class="dp-mission">
-            <div class="dp-m-in">
-              <div class="dp-m-head">
-                <span id="dp-glyph" class="dp-m-glyph"></span>
-                <div class="dp-m-titles">
-                  <span id="dp-tag" class="dp-m-tag">Mission</span>
-                  <h2 id="dp-title" class="dp-m-title">Mission</h2>
-                </div>
-                <div class="dp-m-diff">
-                  <span class="ro-k">Level</span>
-                  <span id="dp-diff" class="dp-pips"></span>
-                </div>
-              </div>
-              <p id="dp-brief" class="dp-brief"></p>
-              <div id="dp-preview" class="dp-preview" aria-label="Today's board"></div>
+          <!-- Today's mission on the bench: its name, and the board itself. -->
+          <section class="dp-stage" aria-labelledby="dp-title">
+            <div class="dp-stage-top">
+              <span id="dp-glyph" class="dp-m-glyph"></span>
+              <span id="dp-tag" class="dp-m-tag">Mission</span>
+              <span class="dp-m-diff"><span class="ro-k">Level</span><span id="dp-diff" class="dp-pips"></span></span>
+            </div>
+            <h2 id="dp-title" class="dp-m-title">Mission</h2>
+            <p id="dp-brief" class="dp-brief"></p>
+            <div class="dp-bench"><div id="dp-preview" class="dp-preview" aria-label="Today's board"></div></div>
+          </section>
+
+          <article class="dp-tile dp-mission">
+            <div class="dp-t-in">
               <div class="dp-obj">
                 <span class="ro-k">Objective</span>
                 <p id="dp-objective"></p>
@@ -189,52 +187,68 @@
                 <div class="dp-ro"><span class="ro-k">Tries</span><span id="dp-tries" class="dp-tries"></span></div>
               </div>
               <div id="dp-result" class="dp-result hidden"></div>
-              <button id="dp-play-btn" class="dp-go"><span class="dp-go-t"><b>Start mission</b><small>3 tries · best one counts</small></span><i data-icon="chevron-right"></i></button>
-              <button id="dp-share-btn" class="ghost-btn wide-btn hidden">Share result</button>
             </div>
           </article>
 
-          <section class="dp-panel dp-standings">
-            <div class="dp-p-head">
-              <span class="ro-k">Global standings</span>
-              <div id="dp-seg" class="dp-seg" role="tablist">
-                <button data-board="day" class="on" role="tab">Today</button>
-                <button data-board="week" role="tab">This week</button>
+          <button id="dp-play-btn" class="home-play dp-go">
+            <span class="home-play-face cut">
+              <span class="home-play-t"><b>Start mission</b><small>3 tries · best one counts</small></span>
+              <span class="home-play-go cut"><i data-icon="arrow-right"></i></span>
+            </span>
+          </button>
+          <button id="dp-share-btn" class="dp-share hidden"><i data-icon="share-2"></i>Share result</button>
+
+          <section class="dp-tile dp-standings">
+            <div class="dp-t-in">
+              <div class="dp-p-head">
+                <h2 class="dp-h">Standings</h2>
+                <div id="dp-seg" class="dp-seg" role="tablist">
+                  <button data-board="day" class="on" role="tab">Today</button>
+                  <button data-board="week" role="tab">This week</button>
+                </div>
               </div>
+              <p id="dp-board-meta" class="dp-board-meta">Loading the world…</p>
+              <ol id="dp-board" class="dp-board"></ol>
+              <div id="dp-me-row" class="dp-me-row hidden"></div>
             </div>
-            <p id="dp-board-meta" class="dp-board-meta">Loading the world…</p>
-            <ol id="dp-board" class="dp-board"></ol>
-            <div id="dp-me-row" class="dp-me-row hidden"></div>
           </section>
 
           <div class="dp-duo">
-            <section class="dp-panel dp-league">
-              <span class="ro-k">Weekly league</span>
-              <b id="dp-league-name" class="dp-league-name">Unplaced</b>
-              <div id="dp-league-bar" class="dp-league-bar"><i></i></div>
-              <p id="dp-league-sub" class="dp-mini">Finish a mission to join this week’s league.</p>
+            <section class="dp-tile dp-league">
+              <div class="dp-t-in">
+                <span class="ro-k">Weekly league</span>
+                <b id="dp-league-name" class="dp-league-name">Unplaced</b>
+                <div id="dp-league-bar" class="dp-league-bar"><i></i></div>
+                <p id="dp-league-sub" class="dp-mini">Finish a mission to join this week’s league.</p>
+              </div>
             </section>
-            <section class="dp-panel dp-streak">
-              <span class="ro-k">Streak</span>
-              <div class="dp-streak-row"><b id="dp-streak" class="dp-streak-v">0</b><span id="dp-freezes" class="dp-freezes" aria-label="Streak freezes"></span></div>
-              <p id="dp-streak-sub" class="dp-mini">7 days banks a freeze</p>
-              <p id="dp-streak-best" class="dp-mini faint">Best 0</p>
+            <section class="dp-tile dp-streak">
+              <div class="dp-t-in">
+                <span class="ro-k">Streak</span>
+                <div class="dp-streak-row"><i data-icon="flame" class="dp-flame"></i><b id="dp-streak" class="dp-streak-v">0</b><span id="dp-freezes" class="dp-freezes" aria-label="Streak freezes"></span></div>
+                <p id="dp-streak-sub" class="dp-mini">7 days banks a freeze</p>
+                <p id="dp-streak-best" class="dp-mini faint">Best 0</p>
+              </div>
             </section>
           </div>
 
-          <section class="dp-panel">
-            <div class="dp-p-head"><span class="ro-k">This week</span><span id="dp-week-total" class="dp-week-total">0 / 21 ★</span></div>
-            <div id="dp-week" class="dp-week"></div>
+          <section class="dp-tile dp-weekly">
+            <div class="dp-t-in">
+              <div class="dp-p-head"><h2 class="dp-h">This week</h2><span id="dp-week-total" class="dp-week-total">0 / 21 ★</span></div>
+              <div id="dp-week" class="dp-week"></div>
+            </div>
           </section>
 
-          <section class="dp-panel dp-next">
-            <span id="dp-next-glyph" class="dp-next-glyph"></span>
-            <div class="dp-next-t">
-              <span class="ro-k">Tomorrow</span>
-              <b id="dp-next-name">—</b>
-              <span id="dp-next-in" class="dp-mini">unlocks in --:--</span>
+          <section class="dp-tile dp-next">
+            <div class="dp-t-in">
+              <span id="dp-next-glyph" class="dp-next-glyph"></span>
+              <div class="dp-next-t">
+                <span class="ro-k">Tomorrow</span>
+                <b id="dp-next-name">—</b>
+                <span id="dp-next-in" class="dp-mini">unlocks in --:--</span>
+              </div>
+              <span id="dp-next-diff" class="dp-pips"></span>
             </div>
-            <span id="dp-next-diff" class="dp-pips"></span>
           </section>
 
           <details class="dp-how">
@@ -497,8 +511,8 @@
               <div class="set-row stack"><span class="set-ico"><i data-icon="volume-2"></i></span><span class="set-txt"><b>Master</b><small>Everything, Nova included</small></span><span class="set-val" id="volume-value">80%</span>
                 <input id="volume-range" class="range set-range" type="range" min="0" max="100" step="1" value="80" aria-label="Master volume" />
               </div>
-              <div class="set-row stack"><span class="set-ico"><i data-icon="music"></i></span><span class="set-txt"><b>Music</b><small>Quieter mid-match · 0 turns it off</small></span><span class="set-val" id="music-value">45%</span>
-                <input id="music-range" class="range set-range" type="range" min="0" max="100" step="1" value="45" aria-label="Music volume" />
+              <div class="set-row stack"><span class="set-ico"><i data-icon="music"></i></span><span class="set-txt"><b>Music</b><small>Quieter mid-match · 0 turns it off</small></span><span class="set-val" id="music-value">20%</span>
+                <input id="music-range" class="range set-range" type="range" min="0" max="100" step="1" value="20" aria-label="Music volume" />
               </div>
             </div>
             <div class="set-sec">Switches</div>
